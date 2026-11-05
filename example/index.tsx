@@ -22,8 +22,10 @@ import {
     createPlyr,
     createPresentation,
 } from "./apps";
-import { dynamicConfig, EXAMPLE_ORIGIN_SIZE } from "./config";
+import { EXAMPLE_ORIGIN_SIZE } from "./config";
 import { createLittleBoard } from "./little-board";
+import { createYouTube } from "./youtube";
+import { COURSEWARE_REPRO_ROOM, COURSEWARE_REPRO_STYLES, importReproCourseware } from "./courseware-repro";
 import "@netless/window-manager/dist/style.css";
 import "@netless/appliance-plugin/dist/style.css";
 import "./register";
@@ -51,6 +53,9 @@ const apiHosts = import.meta.env.VITE_API_HOSTS?.split(",")
     .map(host => host.trim())
     .filter(Boolean);
 const region = import.meta.env.VITE_REGION || "cn-hz";
+const coursewareReproEnabled =
+    import.meta.env.VITE_COURSEWARE_REPRO === "true" &&
+    import.meta.env.VITE_ROOM_UUID === COURSEWARE_REPRO_ROOM;
 
 let foundationWorkerBlobUrl: string | undefined;
 
@@ -74,7 +79,6 @@ function createFoundationLogWorker(): Worker {
 
 const sdk = new WhiteWebSdk({
     appIdentifier: import.meta.env.VITE_APPID,
-    dynamicConfig,
     region,
     apiHosts,
     useMobXState: true,
@@ -140,7 +144,7 @@ document.title = `Document writable=${windowManagerTestConfig.isWritable ? 1 : 0
     windowManagerTestConfig.lazySetupInMaximizedMode ? 1 : 0
 }`;
 anyWindow.windowManagerTestConfig = windowManagerTestConfig;
-const originSizeParam = url.get("originSize");
+const originSizeParam = url.get("originSize") || import.meta.env.VITE_ORIGIN_SIZE;
 const originSizeMatch = originSizeParam?.match(/^(\d+)x(\d+)$/);
 const customOriginSize = originSizeMatch
     ? { width: Number(originSizeMatch[1]), height: Number(originSizeMatch[2]) }
@@ -196,7 +200,9 @@ const mountManager = async (room, root) => {
             // cursorOptions: { style: "custom" },
             // overwriteStyles: ".netless-window-manager-chess-sizer:before, .netless-window-manager-chess-sizer:after { background-image: none }",
             // overwriteStyles: ".cursor-box .cursor-name { display: none !important; }",
-            overwriteStyles:".telebox-collector{display:none !important;}.netless-app-slide-wb-view {clip-path: none !important;}",
+            overwriteStyles: coursewareReproEnabled || import.meta.env.VITE_GIF_WORKAROUND === "true"
+                ? COURSEWARE_REPRO_STYLES
+                : ".telebox-collector{display:none !important;}.netless-app-slide-wb-view {clip-path: none !important;}",
         },
         {
             AppContext: customAppContext,
@@ -352,6 +358,9 @@ const mountManager = async (room, root) => {
     manager.mainView.callbacks.on("onSizeUpdated", ()=>{
         console.log("onSizeUpdated====>", manager.mainView.size);
     });
+    if (coursewareReproEnabled && room.isWritable) {
+        anyWindow.coursewareReproResult = await importReproCourseware(manager, room.uuid);
+    }
 };
 
 const replay = () => {
@@ -594,7 +603,9 @@ const App = () => {
                     setPageState(manager.pageState);
                     setManagerReady(true);
                     setIsFullscreen(manager.fullscreen);
-                    setConnectionStatus("房间已连接");
+                    setConnectionStatus(anyWindow.coursewareReproResult
+                        ? `房间已连接 · 复现课件 ${anyWindow.coursewareReproResult.length}/9 已加入`
+                        : "房间已连接");
                     refreshTargets();
                     manager.emitter.on("appsChange", refreshTargets);
                     manager.emitter.on("onAppSetup", refreshTargets);
@@ -894,6 +905,9 @@ const App = () => {
                 </button>
                 <button className="side-button" onClick={() => createVideo(manager)}>
                     视频
+                </button>
+                <button className="side-button" disabled={!managerReady || !windowManagerTestConfig.isWritable} onClick={() => createYouTube(manager)}>
+                    YouTube (Plyr)
                 </button>
                 <button className="side-button" onClick={() => createIframe(manager)}>
                     Iframe Bridge

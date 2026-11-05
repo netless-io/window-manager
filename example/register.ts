@@ -16,18 +16,6 @@ WindowManager.register({
 });
 
 WindowManager.register({
-    kind: "Presentation",
-    src: async () => {
-        const app = await import("@netless/app-presentation");
-        return app.default || app;
-    },
-    appOptions: {
-        debounceSync: true,
-        useScrollbar: true,
-    },
-});
-
-WindowManager.register({
     kind: "Monaco",
     src: "https://netless-app.oss-cn-hangzhou.aliyuncs.com/@netless/app-monaco/0.1.12/dist/main.iife.js",
 });
