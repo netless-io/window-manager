@@ -1,3 +1,4 @@
+import { reportInitialization } from "../Utils/initialization";
 import { BoxNotCreatedError } from "../Utils/error";
 import { putScenes } from "../Utils/Common";
 import { Storage } from "./Storage";
@@ -342,8 +343,26 @@ export class AppContext<TAttributes extends {} = any, TMagixEventPayloads = any,
         return this.appProxy.kind;
     }
 
+    /** Identifies this setup; a disposed or replaced controller cannot complete a later setup. */
+    public get initializationGeneration(): number { return this.appProxy.initializationGeneration; }
+
     /** Dispatch a local event to `manager.onAppEvent()`. */
     public dispatchAppEvent(type: string, value?: any): void {
+        if (type === "initializationStateChange" && this.kind === "Slide") {
+            if (this.appProxy.isDestroyed || value?.appGeneration !== this.initializationGeneration ||
+                value?.status !== "success" || !Number.isFinite(value?.sourceEpochMs) ||
+                !Number.isFinite(value?.sourceMonoMs)) return;
+            const initial = this.manager.initializationAppIds.has(this.appId);
+            const setupCause = this.initializationGeneration > 1 ? "rebuild" :
+                initial ? (this.manager.lazySetupEnabled && this.appId !== this.manager.initializationFocus
+                    ? "user-focus" : "initial-restore") : this.isAddApp ? "local-add" : "remote-add";
+            reportInitialization(this.manager.displayer, "slideInit", "success", "slide", {
+                appId: this.appId, appGeneration: this.initializationGeneration, setupCause,
+                initialSnapshotId: this.manager.initializationSnapshotId,
+                page: value.page, sourceEpochMs: value.sourceEpochMs,
+                sourceMonoMs: value.sourceMonoMs,
+            });
+        }
         if (type === "pageStateChange") {
             this.appProxy.setContentPageState(value);
         }

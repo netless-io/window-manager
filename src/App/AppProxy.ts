@@ -224,6 +224,8 @@ export class AppProxy implements PageRemoveService {
         return this.setupSucceeded;
     }
 
+    public get initializationGeneration(): number { return this.setupRunGeneration + 1; }
+
     public get isDestroyed(): boolean {
         return this.status === "destroyed";
     }

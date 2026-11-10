@@ -1,3 +1,4 @@
+import { reportInitialization } from "./Utils/initialization";
 import pRetry from "p-retry";
 import { applyDynamicMountParams } from "./Utils/dynamicConfig";
 import { AppManager } from "./AppManager";
@@ -730,11 +731,13 @@ export class WindowManager
                 console.warn("[WindowManager]: indexedDB open failed");
                 console.log(error);
             }
+            reportInitialization(room, "windowManagerMount", "success");
             WindowManager.isCreated = true;
             mountCommitted = true;
             WindowManager.isMounting = false;
             return manager;
         } catch (error) {
+            reportInitialization(room, "windowManagerMount", "error", "windowManager", { reasonCode: "MountFailed" });
             if (shouldRollback && manager && !mountCommitted) {
                 if (manager.canOperate) {
                     if (didWriteForceMaximized) {
