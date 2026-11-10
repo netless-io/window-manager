@@ -40,6 +40,19 @@ WindowManager.register({
 
 WindowManager.register({
     kind: "Plyr",
+    // Compatibility for existing overlay-mode Apps in saved rooms. New owner
+    // mode Apps do not use this geometry or create an input shield.
+    appOptions: {
+        youtubeOverlayLayout: {
+            id: "youtube-2026-top-controls",
+            minWidth: 200,
+            maxWidth: 1400,
+            minHeight: 100,
+            maxHeight: 900,
+            topControlsHeight: 48,
+            play: { width: 56, height: 56 },
+        },
+    },
     src: (async () => {
         const app = await import("@netless/app-plyr");
         return app.default;

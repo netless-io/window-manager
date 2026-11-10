@@ -10,7 +10,8 @@ export const createYouTube = (manager: WindowManager, src = DEFAULT_YOUTUBE_SRC)
         provider: "youtube",
         useNewPlayer: true,
         useCustomControls: true,
-        youtubeNativeControls: true,
+        youtubeInteractionMode: "owner",
+        youtubeOwnerUid: manager.room.uid,
         paused: true,
     },
 });
