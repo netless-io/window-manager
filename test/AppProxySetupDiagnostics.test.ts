@@ -61,6 +61,13 @@ const createProxy = () => {
 };
 
 describe("AppProxy setup diagnostics", () => {
+    it("exposes one-based initialization generations across rebuilds", () => {
+        const { proxy } = createProxy();
+        proxy.setupRunGeneration = 0;
+        expect(proxy.initializationGeneration).toBe(1);
+        proxy.setupRunGeneration++;
+        expect(proxy.initializationGeneration).toBe(2);
+    });
     it("reports only committed local focus to a lazy App context", () => {
         const { proxy } = createProxy();
         proxy.manager.lazySetupEnabled = true;

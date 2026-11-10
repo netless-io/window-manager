@@ -1,3 +1,4 @@
+import { reportInitialization } from "./Utils/initialization";
 import { AppAttributes, AppStatus, Events, INIT_DIR, MagixEventName, ROOT_DIR } from "./constants";
 import { AppCreateQueue } from "./Utils/AppCreateQueue";
 import { SetupQueue } from "./Utils/SetupQueue";
@@ -938,8 +939,14 @@ export class AppManager {
         this._useBoxesStatus = value;
     }
 
+    public readonly initializationAppIds = new Set<string>();
+    public readonly initializationSnapshotId = "snapshot-" + Date.now().toString(36) + "-" + Math.random().toString(36).slice(2);
+    public initializationFocus?: string;
+
     constructor(public windowManger: WindowManager) {
         this.displayer = windowManger.displayer;
+        for (const appId of Object.keys(this.attributes.apps || {})) this.initializationAppIds.add(appId);
+        this.initializationFocus = this.attributes.focus;
         this.store = createAttributesDelegate(WindowManager.extendClass, {
             getAttributes: () => this.attributes,
             safeSetAttributes: attributes => this.safeSetAttributes(attributes),
@@ -1202,6 +1209,9 @@ export class AppManager {
 
     private async onCreated() {
         const initialAppIds = Object.keys(this.attributes.apps || {});
+        if (!initialAppIds.some(id => this.attributes.apps[id]?.kind === "Slide")) {
+            reportInitialization(this.displayer, "slideInit", "skipped", "windowManager", { reasonCode: "NoInitialSlide" });
+        }
         const initialFocus = this.store.focus;
         this.initialFocusRecoveryAppIds = new Set(initialAppIds);
         this.initialFocusRecoverySource = initialFocus;
