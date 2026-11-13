@@ -1,4 +1,3 @@
-import { reportInitialization } from "./Utils/initialization";
 import { AppAttributes, AppStatus, Events, INIT_DIR, MagixEventName, ROOT_DIR } from "./constants";
 import { AppCreateQueue } from "./Utils/AppCreateQueue";
 import { SetupQueue } from "./Utils/SetupQueue";
@@ -1209,9 +1208,6 @@ export class AppManager {
 
     private async onCreated() {
         const initialAppIds = Object.keys(this.attributes.apps || {});
-        if (!initialAppIds.some(id => this.attributes.apps[id]?.kind === "Slide")) {
-            reportInitialization(this.displayer, "slideInit", "skipped", "windowManager", { reasonCode: "NoInitialSlide" });
-        }
         const initialFocus = this.store.focus;
         this.initialFocusRecoveryAppIds = new Set(initialAppIds);
         this.initialFocusRecoverySource = initialFocus;
@@ -2693,7 +2689,16 @@ export class AppManager {
                     const right = Number(apps[b]?.state?.zIndex) || 0;
                     return right - left || (a < b ? -1 : a > b ? 1 : 0);
                 })[0];
-                if (!target || !this.boxManager?.getBox(target)) return;
+                const focusReason = focusAppId ? "invalid-initial-focus" : "missing-initial-focus";
+                if (!target || !this.boxManager?.getBox(target)) {
+                    this.Logger?.warn(
+                        `[WindowManager] initial focus recovery unavailable, reason: ${focusReason}, failure: target-box-unavailable, initialFocus: ${focusAppId ?? "none"}, targetAppId: ${target ?? "none"}, initialSnapshotId: ${this.initializationSnapshotId}`
+                    );
+                    return;
+                }
+                this.Logger?.warn(
+                    `[WindowManager] initial focus recovery requested, reason: ${focusReason}, initialFocus: ${focusAppId ?? "none"}, targetAppId: ${target}, initialSnapshotId: ${this.initializationSnapshotId}`
+                );
                 this.initialFocusRecoveryPending = false;
                 if (this.windowManger.canOperate) {
                     this.requestFocus(target);

@@ -61,6 +61,19 @@ const createProxy = () => {
 };
 
 describe("AppProxy setup diagnostics", () => {
+    it("reports terminal Slide setup failure and suppresses removed Apps", () => {
+        const { proxy } = createProxy();
+        proxy.setupRunGeneration = 1;
+        proxy.appContext = { dispatchAppEvent: vi.fn() };
+        proxy.handleSetupFailure(new Error("first render failed"));
+        expect(proxy.appContext.dispatchAppEvent).toHaveBeenCalledWith("roomInitializationProgress",
+            expect.objectContaining({status:"error",appGeneration:2,sourceEpochMs:expect.any(Number),sourceMonoMs:expect.any(Number)}));
+        proxy.appContext.dispatchAppEvent.mockClear();
+        proxy.status = "destroyed";
+        proxy.handleSetupFailure(new Error("late failure"));
+        expect(proxy.appContext.dispatchAppEvent).not.toHaveBeenCalled();
+    });
+
     it("exposes one-based initialization generations across rebuilds", () => {
         const { proxy } = createProxy();
         proxy.setupRunGeneration = 0;
