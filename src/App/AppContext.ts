@@ -348,19 +348,20 @@ export class AppContext<TAttributes extends {} = any, TMagixEventPayloads = any,
 
     /** Dispatch a local event to `manager.onAppEvent()`. */
     public dispatchAppEvent(type: string, value?: any): void {
-        if (type === "initializationStateChange" && this.kind === "Slide") {
+        if (type === "roomInitializationProgress" && this.kind === "Slide") {
             if (this.appProxy.isDestroyed || value?.appGeneration !== this.initializationGeneration ||
-                value?.status !== "success" || !Number.isFinite(value?.sourceEpochMs) ||
+                !["success", "error"].includes(value?.status) || !Number.isFinite(value?.sourceEpochMs) ||
                 !Number.isFinite(value?.sourceMonoMs)) return;
             const initial = this.manager.initializationAppIds.has(this.appId);
             const setupCause = this.initializationGeneration > 1 ? "rebuild" :
                 initial ? (this.manager.lazySetupEnabled && this.appId !== this.manager.initializationFocus
                     ? "user-focus" : "initial-restore") : this.isAddApp ? "local-add" : "remote-add";
-            reportInitialization(this.manager.displayer, "slideInit", "success", "slide", {
+            reportInitialization(this.manager.displayer, "slideInit", value.status, "slide", {
                 appId: this.appId, appGeneration: this.initializationGeneration, setupCause,
                 initialSnapshotId: this.manager.initializationSnapshotId,
                 page: value.page, sourceEpochMs: value.sourceEpochMs,
                 sourceMonoMs: value.sourceMonoMs,
+                ...(value.status === "error" ? { reasonCode: "SlideInitFailed" } : {}),
             });
         }
         if (type === "pageStateChange") {

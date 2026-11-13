@@ -769,6 +769,12 @@ export class AppProxy implements PageRemoveService {
         );
         // A failed setup is terminal for this page. Reconnect/refresh creates
         // a new initialization attempt; focus changes retain the Box.
+        if (this.kind === "Slide" && !this.isDestroyed) {
+            this.appContext?.dispatchAppEvent?.("roomInitializationProgress", {
+                status: "error", appGeneration: this.initializationGeneration,
+                sourceEpochMs: Date.now(), sourceMonoMs: performance.now(),
+            });
+        }
         this.contentPageStateActive = false;
         this.contentPageState = undefined;
         this.deferredSetup = this.setupDescriptor;
