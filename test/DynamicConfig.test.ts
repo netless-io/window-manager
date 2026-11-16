@@ -3,6 +3,12 @@ import { applyDynamicMountParams } from "../src/Utils/dynamicConfig";
 import type { MountParams } from "../src";
 
 describe("Room dynamic configuration at mount", () => {
+    it("inherits App setup retry counts per room and lets local mount params override it", () => {
+        const room = { dynamicConfig: { windowManager: { appSetupMaxRetries: 4 } } };
+        expect(applyDynamicMountParams({ room } as unknown as MountParams, true).appSetupMaxRetries).toBe(4);
+        expect(applyDynamicMountParams({ room, appSetupMaxRetries: 0 } as unknown as MountParams, true).appSetupMaxRetries).toBe(0);
+        expect(applyDynamicMountParams({ room: {} } as MountParams, true).appSetupMaxRetries).toBeUndefined();
+    });
     it("inherits remote settings, retains local runtime objects and preserves explicit false/zero", () => {
         const callback = () => undefined;
         const snapshot = Object.freeze({ windowManager: { originSize: { width: 1280, height: 720 }, pageScaleRange: { minScale: 1, maxScale: 4 }, cursor: true, forceMaximized: true, builtinAppOptions: { Presentation: { useScrollbar: true } }, container: "invalid-remote-node", future: { a: 1, b: [1] } } });

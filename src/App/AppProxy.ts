@@ -35,9 +35,9 @@ import { boxEmitter } from "../BoxEmitter";
 import { callbacks } from "../callback";
 import { getExtendClass } from "../Utils/extendClass";
 import { AppBoxSizeSynchronizer } from "./AppBoxSizeSynchronizer";
+import { DEFAULT_APP_SETUP_MAX_RETRIES, INITIAL_APP_SETUP_WAIT_MS } from "../Utils/appSetupRetry";
 import type { AppBoxSizeSyncOptions } from "./AppBoxSizeSynchronizer";
 
-const APP_SETUP_WATCHDOG_TIMEOUT = 10_000;
 const APP_FOCUS_EVENT_WATCHDOG_TIMEOUT = 10_000;
 
 type AppSetupCompletion = { succeeded: true; result: any } | { succeeded: false; error: unknown };
@@ -50,6 +50,8 @@ class AppSetupTimeoutError extends Error {
         this.name = "AppSetupTimeoutError";
     }
 }
+
+class AppSetupAbortedError extends Error {}
 
 export type AppEmitter = Emittery<AppEmitterEvent>;
 
@@ -75,6 +77,7 @@ export class AppProxy implements PageRemoveService {
     private lastNotifiedFocusScenePath?: string;
     private boxSizeSynchronizer: AppBoxSizeSynchronizer;
     private setupWatchdogTimer?: ReturnType<typeof setTimeout>;
+    private setupWait?: { abort: () => void };
     private teardownWatchdog?: { timer: ReturnType<typeof setTimeout>; startedAt: number };
     private setupCompletionPromise!: Promise<AppSetupCompletion>;
     private resolveSetupCompletion!: (completion: AppSetupCompletion) => void;
@@ -673,11 +676,9 @@ export class AppProxy implements PageRemoveService {
             const setupResult = await this.runAppSetup(appId, app, context);
             completedSetup = setupResult;
             if (setupGeneration !== this.setupRunGeneration || this.status === "destroyed") {
-                // Teardown/destroy ran while setup was in flight: the runtime
-                // this setup produced is already released. Never mark it as
-                // set up; settle as aborted so waiters (the serial setup
-                // queue) move on and a later ensureSetup() can re-run cleanly
-                // from the retained descriptor.
+                // Teardown/destroy invalidated this attempt. Never mark it
+                // ready; release its result when the App supports teardown.
+                // Settle as aborted so the serial setup queue can move on.
                 await aborted();
                 return;
             }
@@ -797,53 +798,114 @@ export class AppProxy implements PageRemoveService {
     ): Promise<AppSetupCompletion> {
         this.clearSetupWatchdog();
         let timeoutTimer: ReturnType<typeof setTimeout> | undefined;
-        let timedOut = false;
+        let abandonmentError: Error | undefined;
+        let lateResultReleased = false;
+        let retry = 0;
+        let timeoutMs = INITIAL_APP_SETUP_WAIT_MS;
+        const maxRetries = this.manager.windowManger.appSetupMaxRetries ?? DEFAULT_APP_SETUP_MAX_RETRIES;
+        const startedAt = Date.now();
+        const startedMono = performance.now();
+        let windowStartedMono = startedMono;
+        let wait: { abort: () => void } | undefined;
+        const setupGeneration = this.setupRunGeneration;
+        const generation = this.initializationGeneration;
+        const lazy = this.manager.lazySetupEnabled;
+        const userAgent = typeof navigator === "undefined" ? "" : navigator.userAgent;
+        const elapsed = () => Math.round(performance.now() - startedMono);
+        const logTiming = (status: string, details: Record<string, unknown> = {}) => {
+            const elapsedMs = elapsed();
+            this.Logger?.info(`[WindowManager][app-setup] ${JSON.stringify({
+                status, kind: this.kind, appId, generation, lazy, retry, maxRetries, timeoutMs,
+                startedAt, elapsedMs, userAgent,
+                ...(status === "late-success" ? { canTeardown: !!app.teardown } : {}),
+                ...details,
+            })}`);
+        };
+        const releaseLateResult = async (result: any) => {
+            if (lateResultReleased) return;
+            lateResultReleased = true;
+            logTiming("late-success");
+            if (!app.teardown) {
+                this.Logger?.warn(
+                    `[WindowManager]: late setup result cannot be released, kind: ${this.kind}, appId: ${appId}`
+                );
+                return;
+            }
+            try {
+                await this.invokeAppTeardown(app, context, result);
+            } catch (error) {
+                this.Logger?.error(
+                    `[WindowManager]: late app teardown failed, kind: ${this.kind}, appId: ${appId}, error: ${error}`
+                );
+            }
+        };
         try {
-            const startedAt = Date.now();
+            logTiming("start");
             const setup = Promise.resolve(app.setup(context));
-            if (!this.manager.lazySetupEnabled) {
+            if (!lazy) {
                 this.setupWatchdogTimer = setTimeout(() => {
                     this.setupWatchdogTimer = undefined;
                     if (this.status === "destroyed") return;
                     this.Logger?.warn(
-                        `[WindowManager]: hydrate timeout, stage: app setup, kind: ${this.kind}, appId: ${appId}, timeout: ${APP_SETUP_WATCHDOG_TIMEOUT}ms`
+                        `[WindowManager]: hydrate timeout, stage: app setup, kind: ${this.kind}, appId: ${appId}, timeout: ${timeoutMs}ms`
                     );
-                }, APP_SETUP_WATCHDOG_TIMEOUT);
-                return { succeeded: true, result: await setup };
+                    logTiming("pending");
+                }, Math.max(0, timeoutMs - elapsed()));
+                const result = await setup;
+                logTiming(this.status === "destroyed" || setupGeneration !== this.setupRunGeneration ? "aborted" : "success");
+                return { succeeded: true, result };
             }
 
             const timeout = new Promise<never>((_, reject) => {
-                timeoutTimer = setTimeout(() => {
-                    timedOut = true;
-                    const error = new AppSetupTimeoutError(this.kind, appId);
-                    if (this.status !== "destroyed")
-                        this.Logger?.warn(`${error.message}, elapsedMs: ${Date.now() - startedAt}`);
-                    reject(error);
-                }, Math.max(0, APP_SETUP_WATCHDOG_TIMEOUT - (Date.now() - startedAt)));
-            });
-            void setup.then(
-                async result => {
-                    if (!timedOut) return;
-                    if (!app.teardown) {
-                        this.Logger?.warn(
-                            `[WindowManager]: late setup result cannot be released, kind: ${this.kind}, appId: ${appId}`
-                        );
+                wait = { abort: () => {
+                    abandonmentError = new AppSetupAbortedError("App setup cancelled by destroy");
+                    reject(abandonmentError);
+                } };
+                this.setupWait = wait;
+                const arm = () => {
+                    timeoutTimer = setTimeout(onTimeout, Math.max(0,
+                        timeoutMs - (performance.now() - windowStartedMono)));
+                };
+                const onTimeout = () => {
+                    const deadlineOverrunMs = Math.max(0,
+                        Math.round(performance.now() - windowStartedMono - timeoutMs));
+                    if (retry < maxRetries) {
+                        const previousTimeoutMs = timeoutMs;
+                        retry += 1;
+                        timeoutMs *= 2;
+                        windowStartedMono = performance.now();
+                        logTiming("retry", { previousTimeoutMs, deadlineOverrunMs });
+                        arm();
                         return;
                     }
-                    try {
-                        await this.invokeAppTeardown(app, context, result);
-                    } catch (error) {
-                        this.Logger?.error(
-                            `[WindowManager]: late app teardown failed, kind: ${this.kind}, appId: ${appId}, error: ${error}`
-                        );
-                    }
-                },
-                () => undefined
+                    const error = new AppSetupTimeoutError(this.kind, appId);
+                    abandonmentError = error;
+                    this.Logger?.warn(`${error.message}, retries: ${retry}, elapsedMs: ${elapsed()}`);
+                    logTiming("timeout", { deadlineOverrunMs });
+                    reject(error);
+                };
+                arm();
+            });
+            void setup.then(
+                result => { if (abandonmentError) void releaseLateResult(result); },
+                () => { if (abandonmentError) logTiming("late-error"); }
             );
-            return { succeeded: true, result: await Promise.race([setup, timeout]) };
+            const result = await Promise.race([setup, timeout]);
+            // Resolve and destroy can happen in the same turn. Promise.race
+            // may already have queued success; cancellation still owns the
+            // result, and it must be released exactly once.
+            if (abandonmentError) {
+                void releaseLateResult(result);
+                throw abandonmentError;
+            }
+            logTiming(this.status === "destroyed" || setupGeneration !== this.setupRunGeneration ? "aborted" : "success");
+            return { succeeded: true, result };
         } catch (error) {
             const cause = error instanceof Error ? error : new Error(String(error));
-            if (!(error instanceof AppSetupTimeoutError)) {
+            if (error instanceof AppSetupAbortedError) {
+                logTiming("aborted");
+            } else if (!(error instanceof AppSetupTimeoutError)) {
+                logTiming(this.status === "destroyed" || setupGeneration !== this.setupRunGeneration ? "aborted" : "error");
                 this.Logger?.error(
                     `[WindowManager]: app setup error, kind: ${
                         this.kind
@@ -854,7 +916,8 @@ export class AppProxy implements PageRemoveService {
             }
             return { succeeded: false, error };
         } finally {
-            if (timeoutTimer) clearTimeout(timeoutTimer);
+            if (timeoutTimer !== undefined) clearTimeout(timeoutTimer);
+            if (this.setupWait === wait) this.setupWait = undefined;
             this.clearSetupWatchdog();
         }
     }
@@ -1287,6 +1350,7 @@ export class AppProxy implements PageRemoveService {
         this.contentPageStateActive = false;
         this.contentPageState = undefined;
         this.setupRunGeneration += 1;
+        this.setupWait?.abort();
         this.manager.notifyAppDestroyed(this.id);
         this.boxFocusOffHandlers?.forEach(off => off());
         this.boxFocusOffHandlers = [];
