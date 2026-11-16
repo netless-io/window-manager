@@ -73,8 +73,24 @@ const manager = await WindowManager.mount(
 | applianceIcons         | [optional] {ApplianceNames, string}     |         | 配置光标使用的教具图片           ｜
 | useBoxesStatus         | [optional] boolean                      | false   | 是否使用 boxesStatus 独立管理每个窗口；开启后 `forceMaximized` 无效，且只有此时 App 的 `forceTop`/`forceNormal` 生效 |
 | lazySetupInMaximizedMode | [optional] boolean                    | false   | 强制最大化房间中仅按需 setup App；生效时 `useBoxesStatus` 按 false 处理 |
+| appSetupMaxRetries     | [optional] number                       | 3       | lazy 模式下，每个 App setup 的等待重试次数。首次等待 10 秒，之后每轮翻倍：20、40、80 秒。0 表示仅等待首次 10 秒。整数 0–17，仅本端生效。 |
 | maxCachedAppsInMaximizedMode | [optional] number                  | 4       | lazy LRU 的目标容量，不是全部 runtime/内存上限。已 setup 的 Slide 淘汰后保留并冻结/解冻；无 `teardown()` 的 App 保留 runtime 与记账，可使缓存软超限。进行中或已让出的 setup 不属于 ready 缓存。 |
 | forceMaximized         | [optional] boolean                      | false   | 可写端建立房间级强制最大化策略；`useBoxesStatus=true` 时忽略且不写入房间 |
+
+```typescript
+const manager = await WindowManager.mount({
+    room,
+    container: document.getElementById("container")!,
+    lazySetupInMaximizedMode: true,
+    appSetupMaxRetries: 3,
+});
+```
+
+`appSetupMaxRetries` 控制单个 App setup 未完成时的等待次数，Slide setup 包括首帧准备；默认首次 10 秒加 3 次重试（20、40、80 秒），累计等待窗口 150 秒。配置 4 次则再增加 160 秒；定时器遇到主线程阻塞时实际触发可能延后。每轮继续等待同一次 `app.setup()` Promise，避免重复创建 runtime；成功立即结束，明确抛错立即失败，App 销毁取消等待。重试期间不提前上报初始化失败，耗尽后走现有失败回调。eager 模式保持 10 秒诊断提示，不做超时失败。
+
+该参数不控制网络入房、Appliance View Commit 或课件资源各自的重试。配置与房间数据不做同步，可以按平台设置；省略时继承动态配置 `windowManager.appSetupMaxRetries`，再省略使用默认值，显式 mount 参数优先。上限 17 由浏览器定时器的有符号 32 位范围推导，用于阻止翻倍后溢出，不建议配置长时间等待。
+
+每次 setup 通过 `room.logger` 记录 `[WindowManager][app-setup]` JSON：`status`、`kind`、`appId`、`generation`、`lazy`、`retry`（0 为首次）、`maxRetries`、`timeoutMs`（当前窗口）、`startedAt`、`elapsedMs`（自 setup 开始的累计耗时）、`userAgent`。`retry` 记录下一窗口与 `previousTimeoutMs`；重试和最终 `timeout` 的 `deadlineOverrunMs` 表示上一窗口定时器执行的延迟。用 `status=success` 的累计耗时计算成功 P95，`timeout`、`error`、`aborted`、`late-success` 单独统计；eager 的 `pending` 只表示等待提示。`late-success` 含 `canTeardown`，不支持顶层 teardown 的 App 不能记为已清理。
 
 > 旧房间只有完整 `mainViewSize/mainViewCamera` 时，首次通过可写端配置 `originSize`，WindowManager
 > 会在创建 MainView 前原子初始化 origin pair、active pair 和坐标版本，并将
