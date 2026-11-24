@@ -1538,11 +1538,13 @@ export class AppManager {
         if (this.failedSetupFocusAppId && this.failedSetupFocusAppId !== focused)
             this.failedSetupFocusAppId = undefined;
         const pending = this.pendingFocusCommit;
-        if (pending && pending.appId !== focused && !localFeedback) {
+        if (pending && pending.appId !== focused && !localFeedback && this._prevFocused !== focused) {
             // The authoritative Attribute moved elsewhere (for example a
             // remote teacher superseded this local focusApp request). End the
             // waiter immediately instead of holding Native callers until the
-            // 10-second watchdog.
+            // 10-second watchdog. An autorun may also rerun while App setup
+            // creates Storage without changing focus; that is not a competing
+            // focus request and must not cancel the pending setup.
             this.settlePendingFocusCommit(pending.appId, false);
         }
         if (this._prevFocused !== focused) {

@@ -57,6 +57,32 @@ function fixture(real = false) {
 }
 afterEach(() => { vi.useRealTimers(); vi.restoreAllMocks(); });
 
+it.each([undefined, "A"])("keeps pending focus when Storage setup repeats the unchanged focus %s", async previousId => {
+    const f = fixture();
+    const setup = deferred();
+    if (previousId) f.app(previousId).isSetup = true;
+    f.app("B", setup.promise);
+    f.attributes.focus = previousId;
+    f.manager._prevFocused = previousId;
+    f.manager.activeLazyAppId = previousId;
+    f.manager.boxManager.getBox = vi.fn(() => ({ zIndex: 1 }));
+    f.manager.boxManager.getTopBox = vi.fn(() => ({ zIndex: 1 }));
+    f.manager.boxManager.setZIndex = vi.fn();
+    f.manager.boxManager.teleBoxManager = { makeBoxTop: vi.fn() };
+    let settled = false;
+    const focus = f.manager.requestFocusAndWait("B").then((result: boolean) => { settled = true; return result; });
+    await flush();
+    // Creating an App Storage can invalidate the Attributes autorun while
+    // lazy setup deliberately leaves shared focus at the previous value.
+    f.manager.handleFocusChange(previousId);
+    await flush();
+    expect(settled).toBe(false);
+    setup.resolve();
+    await flush();
+    expect(await focus).toBe(true);
+    expect(f.attributes.focus).toBe("B");
+});
+
 it("keeps focus and zIndex unchanged during setup, then commits one reserved level", async () => {
     const f = fixture();
     const setup = deferred();

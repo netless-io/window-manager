@@ -16,25 +16,26 @@ export class ReconnectRefresher {
     private room: Room | undefined;
     private reactors: Map<string, any> = new Map();
     private disposers: Map<string, any> = new Map();
+    private reconnectPending = false;
+    private reconnectGeneration = 0;
 
     constructor(private ctx: ReconnectRefresherContext) {}
 
     public setRoom(room: Room | undefined) {
+        this.removeRoomListeners();
+        this.onReconnected.cancel();
+        this.reconnectPending = false;
+        this.reconnectGeneration++;
         this.room = room;
         this.phase = room?.phase;
         if (room) {
             room.callbacks.off("onPhaseChanged", this.onPhaseChanged);
             room.callbacks.on("onPhaseChanged", this.onPhaseChanged);
             // 重连成功之后向服务发送一次消息, 确认当前的状态是最新的
-            room.addMagixEventListener(
-                EnsureReconnectEvent,
-                payload => {
-                    if (payload.authorId === room.observerId) {
-                        this.onReconnected();
-                    }
-                },
-                { fireSelfEventAfterCommit: true }
-            );
+            room.callbacks.on("onEnableWriteNowChanged", this.onWritableChanged);
+            room.addMagixEventListener(EnsureReconnectEvent, this.onEnsureReconnect, {
+                fireSelfEventAfterCommit: true,
+            });
         }
     }
 
@@ -43,18 +44,47 @@ export class ReconnectRefresher {
     }
 
     private onPhaseChanged = async (phase: RoomPhase) => {
+        const previous = this.phase;
+        this.phase = phase;
         if (phase === RoomPhase.Reconnecting) {
+            this.reconnectPending = true;
+            this.reconnectGeneration++;
+            this.onReconnected.cancel();
             this.ctx.emitter.emit("startReconnect");
         }
-        if (phase === RoomPhase.Connected && this.phase === RoomPhase.Reconnecting) {
-            if (this.room?.isWritable) {
-                this.room?.dispatchMagixEvent(EnsureReconnectEvent, {});
-            } else {
-                await wait(500);
+        if (phase === RoomPhase.Connected && previous === RoomPhase.Reconnecting) {
+            await this.confirmReconnect();
+        }
+    };
+
+    private onWritableChanged = () => {
+        // During a readonly transition the SDK can report connected before
+        // the new writer exists. The first confirmation may be discarded;
+        // retry when permissions settle without changing setWritable itself.
+        if (this.reconnectPending && this.phase === RoomPhase.Connected) {
+            void this.confirmReconnect();
+        }
+    };
+
+    private confirmReconnect = async () => {
+        const room = this.room;
+        const generation = this.reconnectGeneration;
+        if (!room || !this.reconnectPending || this.phase !== RoomPhase.Connected) return;
+        if (room.isWritable) {
+            room.dispatchMagixEvent(EnsureReconnectEvent, {});
+        } else {
+            await wait(500);
+            if (room === this.room && generation === this.reconnectGeneration &&
+                this.reconnectPending && this.phase === RoomPhase.Connected && !room.isWritable) {
                 this.onReconnected();
             }
         }
-        this.phase = phase;
+    };
+
+    private onEnsureReconnect = (payload: { authorId: number }) => {
+        if (this.reconnectPending && payload.authorId === this.room?.observerId) {
+            this.onReconnected();
+        }
     };
 
     private onReconnected = debounce(() => {
@@ -62,6 +92,7 @@ export class ReconnectRefresher {
     }, 1000);
 
     private _onReconnected = () => {
+        this.reconnectPending = false;
         log("onReconnected refresh reactors");
         this.releaseDisposers();
         this.reactors.forEach((func, id) => {
@@ -113,9 +144,17 @@ export class ReconnectRefresher {
         return this.reactors.has(id);
     }
 
-    public destroy() {
+    private removeRoomListeners() {
         this.room?.callbacks.off("onPhaseChanged", this.onPhaseChanged);
-        this.room?.removeMagixEventListener(EnsureReconnectEvent, this.onReconnected);
+        this.room?.callbacks.off("onEnableWriteNowChanged", this.onWritableChanged);
+        this.room?.removeMagixEventListener(EnsureReconnectEvent, this.onEnsureReconnect);
+    }
+
+    public destroy() {
+        this.removeRoomListeners();
+        this.onReconnected.cancel();
+        this.reconnectPending = false;
+        this.reconnectGeneration++;
         this.releaseDisposers();
     }
 }
