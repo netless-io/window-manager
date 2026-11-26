@@ -616,7 +616,7 @@ export class MainViewProxy {
             }
         }
 
-        const mergedMove: MoveCameraParams = {};
+        const mergedMove: { -readonly [K in keyof MoveCameraParams]: MoveCameraParams[K] } = {};
         let hasMove = false;
         let mergedMoveCommitMode: OriginCameraCommitMode = "camera-only";
         for (let index = Math.max(0, lastContainIndex); index < operations.length; index += 1) {
@@ -1073,7 +1073,7 @@ export class MainViewProxy {
         );
     };
 
-    public sizeChangeHandler = debounce((size: Size) => {
+    public sizeChangeHandler: import("lodash").DebouncedFunc<(size: Size) => void> = debounce((size: Size) => {
         if (this.isOriginMode) {
             const camera = this.currentOriginCameraForApi();
             if (camera && !this.layoutSyncing && !this.pendingOriginCameraOperations.length) {
@@ -1218,7 +1218,7 @@ export class MainViewProxy {
         this.manager.boxManager?.blurAllBox();
     }
 
-    public setMainViewSize = debounce((size: Size) => {
+    public setMainViewSize: import("lodash").DebouncedFunc<(size: Size) => void> = debounce((size: Size) => {
         if (this.isOriginMode) return;
         this.store.setMainViewSize({ ...size, id: this.manager.uid });
     }, 50);
@@ -1241,7 +1241,7 @@ export class MainViewProxy {
         // sdk >= 2.16.43 的 syncMainView() 可以写入当前 main view 的 camera, 以修复复制粘贴元素的位置
         // 注意到这个操作会发送信令，应当避免频繁调用
         if (this.manager.room && (this.manager.room as any).syncMainView) {
-            clearTimeout(this._syncMainViewTimer);
+            if (this._syncMainViewTimer) clearTimeout(this._syncMainViewTimer);
             this._syncMainViewTimer = setTimeout(this.syncMainView, 100, this.manager.room);
         }
         this.ensureMainViewSize();

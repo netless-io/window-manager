@@ -1,7 +1,7 @@
 import { Displayer, WindowManager } from "../src";
 import { describe, it, vi, expect } from "vitest";
 
-vi.mock("white-web-sdk");
+vi.mock("white-web-sdk", () => import("../__mocks__/white-web-sdk"));
 vi.mock("../src/Helper", () => ({
     checkVersion: vi.fn(),
     createInvisiblePlugin: vi.fn(),

@@ -80,7 +80,7 @@ export const addEmitterOnceListener = (event: any, listener: any) => {
     internalEmitter.once(event).then(listener);
 };
 
-export const notifyMainViewModeChange = debounce(
+export const notifyMainViewModeChange: import("lodash").DebouncedFunc<(callbacks: Emittery<PublicEvent>, mode: ViewVisionMode) => void> = debounce(
     (callbacks: Emittery<PublicEvent>, mode: ViewVisionMode) => {
         callbacks.emit("mainViewModeChange", mode);
     },

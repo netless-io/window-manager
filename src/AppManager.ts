@@ -949,7 +949,7 @@ export class AppManager {
         this.mainViewProxy = new MainViewProxy(this);
         this.viewManager = new ViewManager(this.displayer);
         this.appListeners = new AppListeners(this);
-        this.displayer.callbacks.on(this.eventName, this.displayerStateListener);
+        (this.displayer.callbacks as import("white-web-sdk").Callbacks<any>).on(this.eventName, this.displayerStateListener);
         this.appListeners.addListeners();
 
         this.refresher = reconnectRefresher;
@@ -1289,7 +1289,9 @@ export class AppManager {
         this.focusByAttributes(this.attributes.apps);
         this._prevFocused = this.store.focus;
 
-        if (!WindowManager.supportAppliancePlugin) {
+        // SDK-integrated Appliance Views emit the same history callbacks as builtin Views.
+        // Only legacy Appliance supplies its own WindowManager emitter adapter.
+        if (!this.windowManger.usesAppliance || (this.displayer as any).whiteboardRenderer === "appliance") {
             this.sideEffectManager.add(() => {
                 const redoUndo = new RedoUndo({
                     mainView: () => this.mainViewProxy.view,
@@ -2110,7 +2112,7 @@ export class AppManager {
         );
     }
 
-    public attributesUpdateCallback = debounce(
+    public attributesUpdateCallback: import("lodash").DebouncedFunc<(apps: any) => Promise<void>> = debounce(
         (apps: any) => this._attributesUpdateCallback(apps),
         100
     );
@@ -2768,7 +2770,7 @@ export class AppManager {
         if (this.pendingFocusCommit) {
             this.settlePendingFocusCommit(this.pendingFocusCommit.appId, false);
         }
-        this.displayer.callbacks.off(this.eventName, this.displayerStateListener);
+        (this.displayer.callbacks as import("white-web-sdk").Callbacks<any>).off(this.eventName, this.displayerStateListener);
         this.displayer.callbacks.off("onEnableWriteNowChanged", this.displayerWritableListener);
         this.appListeners.removeListeners();
         boxEmitter.clearListeners();

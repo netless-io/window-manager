@@ -4,7 +4,7 @@ import { calculateNextIndex } from "../src";
 
 describe("calculateNextIndex", () => {
     
-    vi.mock("white-web-sdk");
+    vi.mock("white-web-sdk", () => import("../__mocks__/white-web-sdk"));
 
     it("delete first page next index should be plus 1", () => {
         const nextIndex = calculateNextIndex(0, { index: 0, length: 2 });

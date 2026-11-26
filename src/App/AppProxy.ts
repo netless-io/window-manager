@@ -1138,7 +1138,7 @@ export class AppProxy implements PageRemoveService {
         return view;
     }
 
-    public notifyPageStateChange = debounce(() => {
+    public notifyPageStateChange: import("lodash").DebouncedFunc<() => void> = debounce(() => {
         this.appEmitter.emit("pageStateChange", this.pageState);
     }, 50);
 

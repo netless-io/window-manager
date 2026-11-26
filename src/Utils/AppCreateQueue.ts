@@ -72,7 +72,7 @@ export class AppCreateQueue {
     }
 
     private clear = () => {
-        clearInterval(this.timer);
+        if (this.timer) clearInterval(this.timer);
         this.timer = undefined;
     };
 

@@ -5,7 +5,7 @@ import { callbacks } from "../../src/callback";
 
 describe("AppCreateQueue", () => {
     
-    vi.mock("white-web-sdk");
+    vi.mock("white-web-sdk", () => import("../../__mocks__/white-web-sdk"));
     vi.mock("../../src/callback", () => {
         return { callbacks: { emit: vi.fn() } };
     });

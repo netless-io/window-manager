@@ -391,9 +391,9 @@ export class IframeBridge {
                 this.computedStyleAndIframeDisplay();
             }
             this.sideEffectManager.add(() => {
-                this.displayer.callbacks.on("onPhaseChanged", this.onPhaseChangedListener);
+                (this.displayer.callbacks as import("white-web-sdk").Callbacks<any>).on("onPhaseChanged", this.onPhaseChangedListener);
                 return () =>
-                    this.displayer.callbacks.off("onPhaseChanged", this.onPhaseChangedListener);
+                    (this.displayer.callbacks as import("white-web-sdk").Callbacks<any>).off("onPhaseChanged", this.onPhaseChangedListener);
             }, RefreshIDs.DisplayerState);
         }
         this.computedStyleAndIframeDisplay();
@@ -413,8 +413,7 @@ export class IframeBridge {
     }
 
     private stateChangeListener = (state: RoomState) => {
-        state = { ...state };
-        state.cameraState = this.manager.cameraState;
+        state = { ...state, cameraState: this.manager.cameraState };
         this.postMessage({ kind: IframeEvents.RoomStateChanged, payload: state });
         if (state.cameraState) {
             IframeBridge.emitter.emit(IframeEvents.GetRootRect);

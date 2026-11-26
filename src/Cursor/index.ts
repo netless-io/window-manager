@@ -170,9 +170,9 @@ export class CursorManager {
         if (now - this.mouseMoveTimer > 48) {
             this.mouseMoveTimer = now;
             if (
-                WindowManager.supportAppliancePlugin &&
-                isRoom(WindowManager.displayer) &&
-                (WindowManager.displayer as Room).disableDeviceInputs
+                this.manager.windowManger.usesAppliance &&
+                isRoom(this.manager.displayer) &&
+                (this.manager.displayer as Room).disableDeviceInputs
             ) {
                 if (this.leaveFlag) {
                     this.manager.dispatchInternalEvent(Events.CursorMove, {
