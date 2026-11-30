@@ -18,14 +18,14 @@ importers:
         specifier: 0.1.6
         version: 0.1.6
       '@netless/app-plyr':
-        specifier: 0.2.6-beta.3
-        version: 0.2.6-beta.3
+        specifier: 0.2.14
+        version: 0.2.14
       '@netless/app-presentation':
         specifier: 0.1.13
         version: 0.1.13(jspdf@2.5.2)
       '@netless/app-slide':
-        specifier: 0.2.106
-        version: 0.2.106(jspdf@2.5.2)
+        specifier: 0.2.108
+        version: 0.2.108(jspdf@2.5.2)
       '@netless/appliance-plugin':
         specifier: 1.1.50
         version: 1.1.50(@netless/window-manager@+)(white-web-sdk@2.16.64(agora-foundation@3.11.1-rc.1))
@@ -624,8 +624,8 @@ packages:
   '@netless/app-media-player@0.1.6':
     resolution: {integrity: sha512-HwlpxE6oT7Dn5Zh+tIyL/3sj5rMS5pKL9fdlXRXcfqDClaiHMAiymfNei0Ki2lS18foKtn5I+UlWnIUYVjGaAw==}
 
-  '@netless/app-plyr@0.2.6-beta.3':
-    resolution: {integrity: sha512-0H8BII9f0VeefBOWI4Q5MiZnZguHrQ4IWJQSAwO9fCF2LYMQNZbtqBQrWNrz+QlHyPS1s/AYD/BxRZSLFqGZ9w==}
+  '@netless/app-plyr@0.2.14':
+    resolution: {integrity: sha512-dLOTMiFuSpgIfgM+TRBCFZDUOBKLVLi/75UvecISg/mvNakBz4SaYl+urIQ9keFHdCc1sr2DHx5QIBdbTzvQMw==}
 
   '@netless/app-presentation@0.1.13':
     resolution: {integrity: sha512-uNhkBgSML1apg/HH7O9QaCkyhb0WNNG/Xe0DfPcNPvMok3DsMlDDpxwg6igutNJ9rQD/fXSW2ye07YYms5TVcg==}
@@ -635,8 +635,8 @@ packages:
       jspdf:
         optional: true
 
-  '@netless/app-slide@0.2.106':
-    resolution: {integrity: sha512-txEeP7wMsS2Q/4v1xD4dGZCCjsozb8dphwp9xF1QcgSC69R0axuis2iXMFoRetXsmKYtih4EgAR4Dp54jylolQ==}
+  '@netless/app-slide@0.2.108':
+    resolution: {integrity: sha512-z9FH5yUG8o3VD6jROYbT1SLsiGoJobLSO0BF8J7URiRxEaAQV7lhNI2ftwcb6TC2RLq3frhGwQW+K8SqOf6NbA==}
     peerDependencies:
       jspdf: 2.5.1
     peerDependenciesMeta:
@@ -2199,13 +2199,13 @@ snapshots:
 
   '@netless/app-media-player@0.1.6': {}
 
-  '@netless/app-plyr@0.2.6-beta.3': {}
+  '@netless/app-plyr@0.2.14': {}
 
   '@netless/app-presentation@0.1.13(jspdf@2.5.2)':
     optionalDependencies:
       jspdf: 2.5.2
 
-  '@netless/app-slide@0.2.106(jspdf@2.5.2)':
+  '@netless/app-slide@0.2.108(jspdf@2.5.2)':
     optionalDependencies:
       jspdf: 2.5.2
 

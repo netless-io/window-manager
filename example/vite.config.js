@@ -105,7 +105,7 @@ export default defineConfig({
             },
             {
                 find: /^@netless\/app-plyr$/,
-                replacement: resolveDemoPackage("@netless/app-plyr"),
+                replacement: path.join(path.dirname(resolveDemoPackage("@netless/app-plyr/package.json")), "dist/main.es.js"),
             },
             {
                 find: /^mobx$/,
