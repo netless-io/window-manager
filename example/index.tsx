@@ -22,7 +22,7 @@ import {
     createPlyr,
     createPresentation,
 } from "./apps";
-import { EXAMPLE_ORIGIN_SIZE } from "./config";
+import { dynamicConfig, EXAMPLE_ORIGIN_SIZE } from "./config";
 import { createLittleBoard } from "./little-board";
 import { createYouTube } from "./youtube";
 import { COURSEWARE_REPRO_ROOM, COURSEWARE_REPRO_STYLES, importReproCourseware } from "./courseware-repro";
@@ -79,6 +79,7 @@ function createFoundationLogWorker(): Worker {
 
 const sdk = new WhiteWebSdk({
     appIdentifier: import.meta.env.VITE_APPID,
+    ...(coursewareReproEnabled ? {} : { dynamicConfig }),
     region,
     apiHosts,
     useMobXState: true,
@@ -194,6 +195,7 @@ const mountManager = async (room, root) => {
             builtinAppOptions: {
                 Presentation: {
                     goToPageByClick: true,
+                    ...(coursewareReproEnabled ? {} : { debounceSync: true, useScrollbar: true }),
                     // disableDeviceCameraTransform: true,
                 },
             },

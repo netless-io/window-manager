@@ -1,15 +1,14 @@
 # app-plyr YouTube browser checks
 
 These Playwright CLI fixtures run against the actual window-manager example,
-whiteboard room, locally built app-plyr and YouTube iframe. Use a dedicated test
+whiteboard room, app-plyr and YouTube iframe. Use a dedicated test
 room with valid credentials: the fixtures create/close Apps and exercise writable
 permissions, disconnect/reload, and duplicate user sessions.
 
 ## Run
 
-Build `../slide-app/packages/app-plyr` with `pnpm build`. The example's
-`node_modules/@netless/app-plyr` must resolve to that local package; the development
-Vite alias loads its `dist/main.es.js`. Keep room tokens in an ignored local env
+Install the example with its frozen lockfile. The Vite alias loads
+`dist/main.es.js` from the installed app-plyr package. Keep room tokens in an ignored local env
 file, such as `example/.env.youtube-e2e.local`, using the existing example room
 configuration. Do not commit credentials.
 
