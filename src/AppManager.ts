@@ -817,7 +817,7 @@ export class AppManager {
     public getCloseSuccessor(closingId: string): string | undefined {
         const apps = this.attributes.apps ?? {};
         return Object.keys(apps)
-            .filter(id => id !== closingId && !this.appProxies.get(id)?.isDestroyed)
+            .filter(id => apps[id] && id !== closingId && !this.appProxies.get(id)?.isDestroyed)
             .sort((a, b) => {
                 const aZ = this.boxManager?.getBox(a)?.zIndex ?? apps[a]?.state?.zIndex ?? 0;
                 const bZ = this.boxManager?.getBox(b)?.zIndex ?? apps[b]?.state?.zIndex ?? 0;
@@ -1508,7 +1508,9 @@ export class AppManager {
             return safeListenPropsUpdated(
                 () => this.attributes.apps,
                 events => {
-                    if (events.some(e => e.kind === UpdateEventKind.Removed)) {
+                    // Undefined descriptors can arrive as Updated as well as
+                    // Removed; both mean the corresponding app no longer exists.
+                    if (events.some(e => e.kind === UpdateEventKind.Removed || e.value == null)) {
                         this.onAppDelete(this.attributes.apps);
                     }
                 }
@@ -1923,7 +1925,14 @@ export class AppManager {
             // setup/release may have advanced the Slide page while this target
             // was pending. Publish only the final target's per-App scene to Room.
             appProxy.setViewFocusScenePath?.();
-            if (this.windowManger.canOperate) appProxy.setScenePath?.();
+            // Descriptor reconciliation can revisit the unchanged focus while
+            // another client is closing Apps. Do not enqueue an obsolete Room
+            // scene again; it may arrive after this App's scene was deleted.
+            if (
+                this.windowManger.canOperate &&
+                (publishZIndex || this.activeLazyAppId !== focused)
+            )
+                appProxy.setScenePath?.();
         }
         if (!valid()) return false;
         this.commitLazyBoxFocus(focused, appProxy, publishZIndex);
@@ -2141,21 +2150,25 @@ export class AppManager {
      * @memberof WindowManager
      */
     public async _attributesUpdateCallback(apps: any) {
+        if (this.destroyed) return;
         if (apps && WindowManager.container) {
-            const appIds = Object.keys(apps);
-            if (appIds.length === 0) {
+            // Reconcile deletions from the settled snapshot as well: an
+            // undefined descriptor must not retain its Proxy even if the
+            // immediate close listener did not remove it.
+            if (Array.from(this.appProxies.keys()).some(id => !apps[id])) {
+                await this.onAppDelete(apps);
+                if (this.destroyed) return;
+            }
+            // A retained SDK dictionary can enumerate a descriptor whose value
+            // was removed during reconciliation. Read each value once before
+            // sorting, and never try to restore those deleted apps.
+            const appEntries = Object.keys(apps)
+                .map(id => ({ id, app: apps[id] }))
+                .filter(({ app }) => app);
+            if (appEntries.length === 0) {
                 this.appCreateQueue.emitReady();
             }
-            const appsWithCreatedAt = orderBy(
-                appIds.map(appId => {
-                    return {
-                        id: appId,
-                        createdAt: apps[appId].createdAt,
-                    };
-                }),
-                "createdAt",
-                "asc"
-            );
+            const appsWithCreatedAt = orderBy(appEntries, "app.createdAt", "asc");
             const orderedAppIds = appsWithCreatedAt.map(({ id }) => id);
             const focusedAppId = this.store.focus;
             const shouldPrioritizeFocusedApp =
@@ -2171,6 +2184,7 @@ export class AppManager {
             for (const id of creationOrder) {
                 if (!this.appProxies.has(id) && !this.appStatus.has(id) && !pendingAppIds.has(id)) {
                     const app = apps[id];
+                    if (!app) continue;
                     try {
                         pendingAppIds.add(id);
                         const appAttributes = this.attributes[id];
@@ -2300,14 +2314,16 @@ export class AppManager {
         this.boxManager?.setMinimized(Boolean(this.store.getMinimized()));
     }
 
-    private onAppDelete = async (apps: any) => {
-        const ids = Object.keys(apps);
+    private async onAppDelete(apps: any) {
+        if (this.destroyed) return;
+        const ids = Object.keys(apps || {}).filter(id => apps[id]);
         for (const [id, appProxy] of this.appProxies.entries()) {
+            if (this.destroyed) return;
             if (!ids.includes(id)) {
                 await appProxy.destroy(true, false, true);
             }
         }
-    };
+    }
 
     private closeAll = async () => {
         // eslint-disable-next-line @typescript-eslint/no-unused-vars
@@ -2651,7 +2667,9 @@ export class AppManager {
     }
 
     public focusByAttributes(apps: any) {
-        if (apps && Object.keys(apps).length === this.boxManager?.boxSize) {
+        if (this.destroyed) return;
+        const appIds = Object.keys(apps || {}).filter(id => apps[id]);
+        if (apps && appIds.length === this.boxManager?.boxSize) {
             const focusAppId = this.store.focus;
             if (focusAppId && apps[focusAppId]) {
                 this.initialFocusRecoveryPending = false;
@@ -2681,12 +2699,12 @@ export class AppManager {
                 this.lazySetupEnabled &&
                 !this.attributes.minimized &&
                 (this.attributes.forceMaximized === true || this.windowManger.forceMaximized) &&
-                Object.keys(apps).length === this.initialFocusRecoveryAppIds.size &&
-                Object.keys(apps).every(id => this.initialFocusRecoveryAppIds.has(id)) &&
+                appIds.length === this.initialFocusRecoveryAppIds.size &&
+                appIds.every(id => this.initialFocusRecoveryAppIds.has(id)) &&
                 focusAppId === this.initialFocusRecoverySource &&
                 !this.desiredLazyFocus?.focused
             ) {
-                const target = Object.keys(apps).sort((a, b) => {
+                const target = appIds.sort((a, b) => {
                     const left = Number(apps[a]?.state?.zIndex) || 0;
                     const right = Number(apps[b]?.state?.zIndex) || 0;
                     return right - left || (a < b ? -1 : a > b ? 1 : 0);
@@ -2717,13 +2735,18 @@ export class AppManager {
     }
 
     public async onReconnected() {
+        if (this.destroyed) return;
         this.failedSetupFocusAppId = undefined;
         await this._attributesUpdateCallback(this.attributes.apps);
+        if (this.destroyed) return;
+        await this.onAppDelete(this.attributes.apps);
+        if (this.destroyed) return;
         const appProxies = Array.from(this.appProxies.values());
         this.mainViewProxy.onReconnect();
         // Rebuild (and, in eager mode, re-setup) apps strictly one by one.
         // The setup part is additionally serialized by the setup queue.
         for (const appProxy of appProxies) {
+            if (this.destroyed) return;
             try {
                 await this.setupTaskQueue.push(
                     `reconnect:${appProxy.id}`,
@@ -2734,6 +2757,7 @@ export class AppManager {
                 this.Logger?.warn(`[WindowManager] reconnect failed for ${appProxy.id}: ${error}`);
             }
         }
+        if (this.destroyed) return;
         if (this.callbacksNode) {
             this.onSceneChange(this.callbacksNode);
         }
@@ -2772,6 +2796,7 @@ export class AppManager {
 
     public destroy() {
         this.destroyed = true;
+        this.attributesUpdateCallback.cancel();
         if (this.pendingAddSetupWaiter) {
             const waiter = this.pendingAddSetupWaiter;
             this.rejectAddSetupWaiter(waiter, new LazySetupWaitError("destroyed", waiter.appId));
