@@ -1221,6 +1221,32 @@ it("publishes the scene of a warm App without setting it up again", async () => 
     expect(b.setScenePath).toHaveBeenCalledOnce();
 });
 
+it("does not republish the unchanged focused scene when another App is removed", async () => {
+    const f = fixture();
+    const b = f.app("B");
+    f.app("removed");
+    b.isSetup = true;
+    f.focus("B");
+    await flush();
+    expect(b.setScenePath).toHaveBeenCalledOnce();
+    b.setScenePath.mockClear();
+    b.setViewFocusScenePath.mockClear();
+
+    // A remote close changes the descriptors while the surviving App remains
+    // focused. Re-publishing here can arrive after that App's later deletion.
+    delete (f.attributes.apps as Record<string, unknown>).removed;
+    f.manager.appProxies.delete("removed");
+    f.manager.boxManager.boxSize = 1;
+    f.manager.boxManager.getBox.mockReturnValue({ zIndex: 1 });
+    f.manager.focusByAttributes(f.attributes.apps);
+    await flush();
+
+    expect(b.setViewFocusScenePath).toHaveBeenCalledOnce();
+    expect(b.setScenePath).not.toHaveBeenCalled();
+    expect(f.manager.activeLazyAppId).toBe("B");
+    expect(f.attributes.focus).toBe("B");
+});
+
 it("does not focus a stale App if scene publication is superseded", async () => {
     const f = fixture();
     const b = f.app("B");

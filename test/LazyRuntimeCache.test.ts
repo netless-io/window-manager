@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
 
-vi.mock("white-web-sdk");
+vi.mock("white-web-sdk", () => import("../__mocks__/white-web-sdk"));
 
 import { AppManager } from "../src/AppManager";
 import { SetupQueue } from "../src/Utils/SetupQueue";
