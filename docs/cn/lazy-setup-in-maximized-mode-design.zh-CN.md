@@ -325,11 +325,12 @@ destroy()
 
 ### 6.3 setup 失败与超时
 
-- AppProxy 从实际调用 `app.setup()` 起统一等待最多 10 秒；成功、抛错和超时均结算本次 attempt。超时返回失败结果，不把未就绪 runtime 标记 ready；底层 Promise 可能仍在运行，但晚到结果不得再次提交焦点、zIndex 或旧 attempt 的 ready 状态；
+- AppProxy 从实际调用 `app.setup()` 起先等待 10 秒，再按 `mount.appSetupMaxRetries` 重试等待，默认 3 次，后续窗口为 20、40、80 秒；只等待同一次 setup Promise，不重复创建 runtime。成功、明确抛错、等待次数耗尽或销毁均结算本次 attempt。超时返回失败结果，不把未就绪 runtime 标记 ready；底层 Promise 可能仍在运行，但晚到结果不得再次提交焦点、zIndex 或旧 attempt 的 ready 状态；
 - 失败/超时从 `settingUpApps` 移除任务，不占 runtimeCache slot；保留已创建的 App 描述、View 和 Box；
 - 若目标 App 和 Box 仍存在、请求仍是最新目标，则提交 Box 焦点和一次层级更新；若已有更新的 pending，跳过旧目标的提交，继续新目标；
 - 本次页面内失败的 setup 不自动重试，显式再次聚焦该 Box 也不重新执行同一个 runtime 的 setup；刷新和重连按初始化流程创建新 attempt；
 - `app.setup()` 报错通过 `room.logger.error` 上报，超时通过 `room.logger.warn` 上报；两者不改变焦点提交的返回语义；
+- 每次 attempt 另有 `[WindowManager][app-setup]` 结构化耗时日志，包含成功、失败、超时、取消与迟到状态、App 代次、UA、配置期限和实际耗时。仅成功样本用于完成耗时 P95；超时样本会被期限截断，应单独报告。eager 模式仍只提示等待，不因该期限失败，详见 mount API 文档。
 - `focusApp(appId)` 的返回值表示房间 focus 和本地 Box 焦点、zIndex 是否已提交，不表示 runtime ready；setup 失败或超时后，若请求仍有效且这些状态最终提交成功，则返回 `true`，保留目标 Box，不回退旧课件或清成 mainView；
 - 失败 Box 的 `AppContext.isFocused()` 反映本地已提交的 Box 焦点，但 `runtimeActivity.active` 为 false；未成功 setup 的 runtime 不进入 ready 缓存；
 - 由 `attributes.focus` 同步触发的被动 setup 失败时，只读端聚焦该 Box，不反向改写房间焦点；
@@ -644,12 +645,12 @@ v1 中"三个内置 App 需要同步实现 teardown"的结论已过时：`app-sl
 
 ## 14. 内置 App setup 串行化改造
 
-WindowManager 侧串行队列等待 AppProxy 的 setup attempt。AppProxy 在 lazy 模式下从实际调用 `app.setup()` 起统一设置 10 秒上限，成功、失败或超时都结算队列占用；App 内部的首屏告警阈值不是这个统一 setup timeout。超时后物理异步工作可能继续，必须隔离晚到回调与结果。
+WindowManager 侧串行队列等待 AppProxy 的 setup attempt。AppProxy 在 lazy 模式下从实际调用 `app.setup()` 起先等待 10 秒，后续按 mount.appSetupMaxRetries（默认 3）以 20/40/80 秒窗口继续等待同一次 Promise，成功、失败、等待耗尽或销毁都结算队列占用；App 内部的首屏告警阈值不是这个统一 setup timeout。超时后物理异步工作可能继续，必须隔离晚到回调与结果。
 
 契约更新（2026-09-24）：以下严格 ready 能力已接入 Slide/Presentation；docs-viewer/media-player 仍沿用其原有 ready 超时策略，本次未扩大改造范围。
 
 - `setup()` 返回的 Promise 应覆盖 App 自身定义的首屏 ready；AppProxy 在 lazy 模式统一将 10 秒未返回结算为失败，保留 Box；
-- 默认 5s（可由 AppOptions `setupReadyTimeout` 覆盖）仍是内置 App 的首屏告警阈值；新宿主 `context.waitForActualSetupReady=true` 可继续等真实 ready，但最长受 AppProxy 的 10 秒统一期限约束；旧宿主/eager 的有界兼容行为保持；
+- 默认 5s（可由 AppOptions `setupReadyTimeout` 覆盖）仍是内置 App 的首屏告警阈值；新宿主 `context.waitForActualSetupReady=true` 可继续等真实 ready，但受 AppProxy 的分段翻倍等待预算约束（默认 10+20+40+80 秒）；旧宿主/eager 的有界兼容行为保持；
 - Slide 首帧错误终止 setup；Presentation 背景图片失败或超时不使整个 setup 失败，由图片组件自行重试。ready 前 disposal 按 App 关闭/清理结算，不能重新提交旧焦点；
 - AppProxy 超时不 cancel 底层加载，也不伪造 setup 成功；晚到成功只能清理自己的结果，不能改焦点、层级或本次失败记账；
 - focus listener 的完成屏障与 setup timeout 分开；`focusApp()` 不以调用起点另设 10 秒 setup 截止时间；

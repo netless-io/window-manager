@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
 
-vi.mock("white-web-sdk");
+vi.mock("white-web-sdk", () => import("../__mocks__/white-web-sdk"));
 
 import { AppManager } from "../src/AppManager";
 import { SetupQueue } from "../src/Utils/SetupQueue";
@@ -356,7 +356,9 @@ describe("AppManager lazy runtime cache", () => {
     it("remote authoritative focus immediately supersedes a pending focusApp request", () => {
         const manager = createLazyManager(3) as any;
         const resolve = vi.fn();
-        manager._prevFocused = "remote-app";
+        manager._prevFocused = "previous-app";
+        manager.appProxies = new Map();
+        manager.scheduleLazyIntent = vi.fn();
         manager.pendingFocusCommit = {
             appId: "local-app",
             resolve,

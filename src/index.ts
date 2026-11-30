@@ -1,5 +1,7 @@
+import { reportInitialization } from "./Utils/initialization";
 import pRetry from "p-retry";
 import { applyDynamicMountParams } from "./Utils/dynamicConfig";
+import { DEFAULT_APP_SETUP_MAX_RETRIES, normalizeAppSetupMaxRetries } from "./Utils/appSetupRetry";
 import { AppManager } from "./AppManager";
 import { DEFAULT_MAX_CACHED_APPS_IN_MAXIMIZED_MODE } from "./AppManager";
 import { appRegister, preloadBuiltinApps } from "./Register";
@@ -289,6 +291,15 @@ export type MountParams = {
     /** Only setup the focused app while the room is force-maximized. Local only. */
     lazySetupInMaximizedMode?: boolean;
     /**
+     * Retries waiting for a pending App setup in lazy mode. Defaults to 3;
+     * 0 waits only the initial 10s. Subsequent waits double: 20s, 40s, 80s.
+     * Keeps the same setup Promise; does not create overlapping runtimes.
+     * Local only; accepts integers 0–17 (browser timer range). Eager mode
+     * retains its diagnostic-only 10s watchdog. Explicit setup errors fail
+     * immediately. Does not change Appliance View or resource retry limits.
+     */
+    appSetupMaxRetries?: number;
+    /**
      * Target number of LRU entries in lazy mode, including the focused app.
      * Defaults to `4`. This is a soft limit: apps without `teardown()` remain
      * tracked and alive, and can push the cache beyond this value. Evicted
@@ -362,6 +373,7 @@ export class WindowManager
     private _useBoxesStatus = false;
     private _requestedUseBoxesStatus = false;
     private _maxCachedAppsInMaximizedMode = DEFAULT_MAX_CACHED_APPS_IN_MAXIMIZED_MODE;
+    private _appSetupMaxRetries = DEFAULT_APP_SETUP_MAX_RETRIES;
     private _pageScaleRange?: Readonly<PageScaleRange>;
     private _destroyed = false;
     private _cursorUIDs: string[] = [];
@@ -399,6 +411,10 @@ export class WindowManager
 
     public get maxCachedAppsInMaximizedMode(): number {
         return this._maxCachedAppsInMaximizedMode;
+    }
+
+    public get appSetupMaxRetries(): number {
+        return this._appSetupMaxRetries;
     }
 
     public get forceMaximized(): boolean {
@@ -472,6 +488,7 @@ export class WindowManager
         params = applyDynamicMountParams(params, isRoom(params.room), path =>
             dynamicLocalOverrides.push(path)
         );
+        const appSetupMaxRetries = normalizeAppSetupMaxRetries(params.appSetupMaxRetries);
         const originSize = normalizeOriginSize(params.originSize);
         const pageScaleRange = normalizePageScaleRange(params.pageScaleRange);
         if (
@@ -540,6 +557,7 @@ export class WindowManager
             manager._requestedUseBoxesStatus = Boolean(params.useBoxesStatus);
             manager._forceMaximized = effectiveWindowMode.forceMaximized;
             manager._lazySetupInMaximizedMode = effectiveWindowMode.lazySetupInMaximizedMode;
+            manager._appSetupMaxRetries = appSetupMaxRetries;
             const requestedForceMaximized = effectiveWindowMode.requestedForceMaximized;
             if (requestedForceMaximized !== undefined) {
                 if (previousForceMaximized !== requestedForceMaximized) {
@@ -730,11 +748,13 @@ export class WindowManager
                 console.warn("[WindowManager]: indexedDB open failed");
                 console.log(error);
             }
+            reportInitialization(room, "windowManagerMount", "success");
             WindowManager.isCreated = true;
             mountCommitted = true;
             WindowManager.isMounting = false;
             return manager;
         } catch (error) {
+            reportInitialization(room, "windowManagerMount", "error", "windowManager", { reasonCode: "MountFailed" });
             if (shouldRollback && manager && !mountCommitted) {
                 if (manager.canOperate) {
                     if (didWriteForceMaximized) {
@@ -823,6 +843,7 @@ export class WindowManager
         manager._useBoxesStatus = false;
         manager._requestedUseBoxesStatus = false;
         manager._maxCachedAppsInMaximizedMode = DEFAULT_MAX_CACHED_APPS_IN_MAXIMIZED_MODE;
+        manager._appSetupMaxRetries = DEFAULT_APP_SETUP_MAX_RETRIES;
         manager.builtinAppOptions = undefined;
         manager.containerSizeRatio = previousStaticState.containerSizeRatio;
         manager._unifiedPageControl = new UnifiedPageControlTracker();
