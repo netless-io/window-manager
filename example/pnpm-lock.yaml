@@ -27,14 +27,14 @@ importers:
         specifier: 0.2.106
         version: 0.2.106(jspdf@2.5.2)
       '@netless/appliance-plugin':
-        specifier: file:../../appliance-plugin
-        version: file:../../appliance-plugin(@netless/window-manager@+)(white-web-sdk@2.16.59(agora-foundation@3.11.1-rc.1))
+        specifier: 1.1.50
+        version: 1.1.50(@netless/window-manager@+)(white-web-sdk@2.16.64(agora-foundation@3.11.1-rc.1))
       '@netless/telebox-insider':
         specifier: 0.3.2
         version: 0.3.2
       '@netless/video-js-plugin':
         specifier: ^0.3.7
-        version: 0.3.8(react-dom@17.0.2(react@17.0.2))(react@17.0.2)(video.js@7.21.7)(white-web-sdk@2.16.59(agora-foundation@3.11.1-rc.1))
+        version: 0.3.8(react-dom@17.0.2(react@17.0.2))(react@17.0.2)(video.js@7.21.7)(white-web-sdk@2.16.64(agora-foundation@3.11.1-rc.1))
       '@netless/window-manager':
         specifier: link:..
         version: link:..
@@ -60,8 +60,8 @@ importers:
         specifier: ^7.14.3
         version: 7.21.7
       white-web-sdk:
-        specifier: 2.16.59
-        version: 2.16.59(agora-foundation@3.11.1-rc.1)
+        specifier: 2.16.64
+        version: 2.16.64(agora-foundation@3.11.1-rc.1)
     devDependencies:
       '@babel/core':
         specifier: ^7.14.8
@@ -643,14 +643,14 @@ packages:
       jspdf:
         optional: true
 
-  '@netless/appliance-plugin@file:../../appliance-plugin':
-    resolution: {directory: ../../appliance-plugin, type: directory}
+  '@netless/appliance-plugin@1.1.50':
+    resolution: {integrity: sha512-xtCWj2kSpNRm2uti6WS0mlYg7fccOQFlAM+3MRV8OBFauMoM64V3Wp/QN+m7zvKAlFDIEYUjRlKeasqWvARk/w==}
     peerDependencies:
       '@netless/window-manager': '>=1.0'
       markmap-lib: ^0.18.12
       markmap-view: ^0.18.12
       mermaid: ^11.12.2
-      white-web-sdk: '>= 2.16.54'
+      white-web-sdk: ^2.16.60
     peerDependenciesMeta:
       markmap-lib:
         optional: true
@@ -1480,8 +1480,8 @@ packages:
       stylus:
         optional: true
 
-  white-web-sdk@2.16.59:
-    resolution: {integrity: sha512-Ol2oy6oRyd/Iicie+DBP6GzXkOSLAAIOR/gcCWEV2Q5+q5LYdtTk45omYLsKnRuCzsbqvt8dUgPGd5LrGjX4Iw==}
+  white-web-sdk@2.16.64:
+    resolution: {integrity: sha512-6k7FxH4JLysVjtXgavMuZZuw9nEPMV4SYY4dF6j2tbeQdJb/iSfYFg5iBGoiWfSIcPtjS+f5one5XeMBBD9/zw==}
     hasBin: true
     peerDependencies:
       agora-foundation: 3.11.1-rc.1 || 3.11.1
@@ -2209,7 +2209,7 @@ snapshots:
     optionalDependencies:
       jspdf: 2.5.2
 
-  '@netless/appliance-plugin@file:../../appliance-plugin(@netless/window-manager@+)(white-web-sdk@2.16.59(agora-foundation@3.11.1-rc.1))':
+  '@netless/appliance-plugin@1.1.50(@netless/window-manager@+)(white-web-sdk@2.16.64(agora-foundation@3.11.1-rc.1))':
     dependencies:
       '@netless/window-manager': link:..
       clipper-lib: 6.4.2
@@ -2224,19 +2224,19 @@ snapshots:
       react-dom: 16.14.0(react@16.14.0)
       react-draggable: 4.5.0(react-dom@16.14.0(react@16.14.0))(react@16.14.0)
       spark-md5: 3.0.2
-      white-web-sdk: 2.16.59(agora-foundation@3.11.1-rc.1)
+      white-web-sdk: 2.16.64(agora-foundation@3.11.1-rc.1)
       xss: 1.0.15
 
   '@netless/canvas-polyfill@0.0.4': {}
 
   '@netless/telebox-insider@0.3.2': {}
 
-  '@netless/video-js-plugin@0.3.8(react-dom@17.0.2(react@17.0.2))(react@17.0.2)(video.js@7.21.7)(white-web-sdk@2.16.59(agora-foundation@3.11.1-rc.1))':
+  '@netless/video-js-plugin@0.3.8(react-dom@17.0.2(react@17.0.2))(react@17.0.2)(video.js@7.21.7)(white-web-sdk@2.16.64(agora-foundation@3.11.1-rc.1))':
     dependencies:
       react: 17.0.2
       react-dom: 17.0.2(react@17.0.2)
       video.js: 7.21.7
-      white-web-sdk: 2.16.59(agora-foundation@3.11.1-rc.1)
+      white-web-sdk: 2.16.64(agora-foundation@3.11.1-rc.1)
 
   '@netless/xml-js@1.6.16': {}
 
@@ -2996,7 +2996,7 @@ snapshots:
     optionalDependencies:
       fsevents: 2.3.3
 
-  white-web-sdk@2.16.59(agora-foundation@3.11.1-rc.1):
+  white-web-sdk@2.16.64(agora-foundation@3.11.1-rc.1):
     dependencies:
       '@juggle/resize-observer': 3.4.0
       '@netless/canvas-polyfill': 0.0.4
