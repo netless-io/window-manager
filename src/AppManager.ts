@@ -2242,7 +2242,9 @@ export class AppManager {
                 }
             }
             if (this.lazySetupEnabled) {
-                setTimeout(() => this.focusByAttributes(this.attributes.apps), 100);
+                setTimeout(() => {
+                    if (!this.destroyed) this.focusByAttributes(this.attributes.apps);
+                }, 100);
             }
         }
     }

@@ -1350,6 +1350,8 @@ export class MainViewProxy {
 
     public destroy() {
         console.log("[window-manager] destroy  ");
+        this.sizeChangeHandler.cancel();
+        this.setMainViewSize.cancel();
         if (this.wrapperRectWorkaroundFrame) {
             cancelAnimationFrame(this.wrapperRectWorkaroundFrame);
             this.wrapperRectWorkaroundFrame = 0;
