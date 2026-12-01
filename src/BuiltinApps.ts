@@ -15,6 +15,11 @@ const loadAppQuill = async () => {
     return (mod.NetlessAppQuill || mod.default || mod) as any;
 };
 
+const loadAppLittleBoard = async () => {
+    const mod = await import("@netless/app-little-white-board");
+    return mod.default;
+};
+
 const loadAppPresentation = async () => {
     const mod = await import("@netless/app-presentation");
     return (mod.default || mod) as any;
@@ -30,6 +35,10 @@ export const setupBuiltin = () => {
         src: loadAppPlyr,
     });
     WindowManager.register({
+        kind: BuiltinApps.LittleBoard,
+        src: loadAppLittleBoard,
+    });
+    WindowManager.register({
         kind: BuiltinApps.Presentation,
         src: loadAppPresentation,
         appOptions: {
@@ -42,5 +51,6 @@ export const setupBuiltin = () => {
 export const BuiltinApps = {
     Quill: "Quill",
     Plyr: "Plyr",
+    LittleBoard: "LittleBoard",
     Presentation: "Presentation",
 };

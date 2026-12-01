@@ -4,14 +4,14 @@ import type { NetlessApp } from "../typings";
 
 describe("room-independent App JavaScript", () => {
     beforeEach(() => {
-        ["Slide", "Presentation", "Plyr", "Quill"].forEach(kind =>
+        ["Slide", "Presentation", "Plyr", "Quill", "LittleBoard"].forEach(kind =>
             appRegister.unregister(kind)
         );
     });
 
     it.each(["omitted", "empty"])("loads nothing for an %s selection", async selection => {
         const load = vi.fn(async () => ({ kind: "Test", setup: vi.fn() }));
-        for (const kind of ["Slide", "Presentation", "Plyr", "Quill"]) {
+        for (const kind of ["Slide", "Presentation", "Plyr", "Quill", "LittleBoard"]) {
             await appRegister.register({ kind, src: load });
         }
         if (selection === "omitted") await preloadBuiltinApps();
@@ -43,11 +43,11 @@ describe("room-independent App JavaScript", () => {
         expect(replacement).toHaveBeenCalledTimes(1);
     });
 
-    it("shares class loading and never calls setup", async () => {
+    it("shares LittleBoard class loading and never calls setup", async () => {
         const setup = vi.fn();
-        const load = vi.fn(async () => ({ kind: "Slide", setup }));
-        await appRegister.register({ kind: "Slide", src: load });
-        await Promise.all([preloadBuiltinApps(["Slide"]), preloadBuiltinApps(["Slide"])]);
+        const load = vi.fn(async () => ({ kind: "LittleBoard", setup }));
+        await appRegister.register({ kind: "LittleBoard", src: load });
+        await Promise.all([preloadBuiltinApps(["LittleBoard"]), preloadBuiltinApps(["LittleBoard"])]);
         expect(load).toHaveBeenCalledTimes(1);
         expect(setup).not.toHaveBeenCalled();
     });

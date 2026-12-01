@@ -1041,7 +1041,7 @@ export class WindowManager
     /**
      * Load App JavaScript only; never creates instances or calls setup.
      * No Apps are selected implicitly. Omit kinds or pass [] to skip.
-     * Select Slide / Presentation / Plyr / Quill explicitly.
+     * Select Slide / Presentation / Plyr / Quill / LittleBoard explicitly.
      * Slide must first be registered by the host.
      */
     public static preloadApps(kinds?: readonly string[]): Promise<void> {

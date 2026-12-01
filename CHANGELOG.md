@@ -4,7 +4,7 @@
 
 - 由 White SDK 3 的入房流程初始化 WindowManager，通过 room.windowManager 访问。
 - 保留强制最大化和课件懒加载。多窗口可使用原白板或 Appliance。
-- 内置 Quill 1.0.0、Plyr 0.2.14 和 Presentation，移除内置 DocsViewer 与 MediaPlayer。
+- 内置 Quill 1.0.0、Plyr 0.2.14、Presentation 和 LittleBoard 0.0.5，移除内置 DocsViewer 与 MediaPlayer。
 
 ## 1.0.30 (2026-11-30)
 

@@ -142,7 +142,8 @@ export const ensureValidScenePath = (scenePath: string) => {
 };
 
 export const getVersionNumber = (version: string) => {
-    const versionString = version
+    const [coreVersion] = version.split(/[+-]/, 1);
+    const versionString = coreVersion
         .split(".")
         .map(s => s.padStart(2, "0"))
         .join("");

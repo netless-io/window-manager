@@ -5,6 +5,7 @@ import { dependencies, peerDependencies, version, devDependencies } from "./pack
 import { omit } from "lodash";
 
 const builtinAppChunkNames = {
+    "@netless/app-little-white-board": "app-little-board",
     "@netless/app-quill": "app-quill",
     "@netless/app-plyr": "app-plyr",
     "@netless/app-presentation": "app-presentation",

@@ -41,6 +41,7 @@
   },
   "devDependencies": {
     "@hyrious/dts": "^0.2.2",
+    "@netless/app-little-white-board": "0.0.5",
     "@netless/app-presentation": "0.1.14",
     "@rollup/plugin-commonjs": "^20.0.0",
     "@rollup/plugin-node-resolve": "^13.0.4",
