@@ -5,17 +5,14 @@ export interface BuiltinAppOptions {
     Presentation?: PresentationAppOptions;
 }
 
-const loadAppMediaPlayer = async () => {
-    const mod = await import("@netless/app-media-player");
-    if (WindowManager.debug) {
-        mod.setOptions({ verbose: true });
-    }
+const loadAppPlyr = async () => {
+    const mod = await import("@netless/app-plyr");
     return (mod.default || mod) as any;
 };
 
-const loadAppDocsViewer = async () => {
-    const mod = await import("@netless/app-docs-viewer");
-    return (mod.default || mod) as any;
+const loadAppQuill = async () => {
+    const mod = await import("@netless/app-quill");
+    return (mod.NetlessAppQuill || mod.default || mod) as any;
 };
 
 const loadAppPresentation = async () => {
@@ -25,12 +22,12 @@ const loadAppPresentation = async () => {
 
 export const setupBuiltin = () => {
     WindowManager.register({
-        kind: BuiltinApps.DocsViewer,
-        src: loadAppDocsViewer,
+        kind: BuiltinApps.Quill,
+        src: loadAppQuill,
     });
     WindowManager.register({
-        kind: BuiltinApps.MediaPlayer,
-        src: loadAppMediaPlayer,
+        kind: BuiltinApps.Plyr,
+        src: loadAppPlyr,
     });
     WindowManager.register({
         kind: BuiltinApps.Presentation,
@@ -43,7 +40,7 @@ export const setupBuiltin = () => {
 };
 
 export const BuiltinApps = {
-    DocsViewer: "DocsViewer",
-    MediaPlayer: "MediaPlayer",
+    Quill: "Quill",
+    Plyr: "Plyr",
     Presentation: "Presentation",
 };

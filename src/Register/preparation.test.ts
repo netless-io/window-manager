@@ -4,14 +4,14 @@ import type { NetlessApp } from "../typings";
 
 describe("room-independent App JavaScript", () => {
     beforeEach(() => {
-        ["Slide", "Presentation", "MediaPlayer", "DocsViewer"].forEach(kind =>
+        ["Slide", "Presentation", "Plyr", "Quill"].forEach(kind =>
             appRegister.unregister(kind)
         );
     });
 
     it.each(["omitted", "empty"])("loads nothing for an %s selection", async selection => {
         const load = vi.fn(async () => ({ kind: "Test", setup: vi.fn() }));
-        for (const kind of ["Slide", "Presentation", "MediaPlayer", "DocsViewer"]) {
+        for (const kind of ["Slide", "Presentation", "Plyr", "Quill"]) {
             await appRegister.register({ kind, src: load });
         }
         if (selection === "omitted") await preloadBuiltinApps();
@@ -25,7 +25,7 @@ describe("room-independent App JavaScript", () => {
         const media = vi.fn(async () => ({ kind: "Test", setup: vi.fn() }));
         await appRegister.register({ kind: "Slide", src: slide });
         await appRegister.register({ kind: "Presentation", src: presentation });
-        await appRegister.register({ kind: "MediaPlayer", src: media });
+        await appRegister.register({ kind: "Plyr", src: media });
         await preloadBuiltinApps(["Slide", "Presentation"]);
         expect(slide).toHaveBeenCalledTimes(1);
         expect(presentation).toHaveBeenCalledTimes(1);
@@ -35,10 +35,10 @@ describe("room-independent App JavaScript", () => {
     it("loads only selected registered Apps and follows a replaced loader", async () => {
         const original = vi.fn(async () => ({ kind: "Test", setup: vi.fn() }));
         const replacement = vi.fn(async () => ({ kind: "Test", setup: vi.fn() }));
-        await appRegister.register({ kind: "DocsViewer", src: original });
-        const held = appRegister.appClasses.get("DocsViewer")!;
-        await appRegister.register({ kind: "DocsViewer", src: replacement });
-        await Promise.all([held(), preloadBuiltinApps(["DocsViewer", "DocsViewer"])]);
+        await appRegister.register({ kind: "Quill", src: original });
+        const held = appRegister.appClasses.get("Quill")!;
+        await appRegister.register({ kind: "Quill", src: replacement });
+        await Promise.all([held(), preloadBuiltinApps(["Quill", "Quill"])]);
         expect(original).not.toHaveBeenCalled();
         expect(replacement).toHaveBeenCalledTimes(1);
     });
@@ -88,6 +88,8 @@ describe("room-independent App JavaScript", () => {
         await expect(preloadBuiltinApps(["Slide", "Presentation"])).rejects.toThrow(
             "not registered"
         );
+        await expect(preloadBuiltinApps(["DocsViewer"])).rejects.toThrow("Unsupported");
+        await expect(preloadBuiltinApps(["MediaPlayer"])).rejects.toThrow("Unsupported");
         expect(load).not.toHaveBeenCalled();
     });
 

@@ -151,7 +151,8 @@ export type setAppOptions = AddAppOptions & { appOptions?: any };
 
 const SlideAppKind = "Slide" as const;
 const PresentationAppKind = BuiltinApps.Presentation as "Presentation";
-const DocsViewerAppKind = BuiltinApps.DocsViewer as "DocsViewer";
+// Optional externally registered app; no DocsViewer runtime is bundled.
+const DocsViewerAppKind = "DocsViewer" as const;
 
 const MAX_CACHED_APPS_SANE_LIMIT = 10;
 
@@ -1040,7 +1041,7 @@ export class WindowManager
     /**
      * Load App JavaScript only; never creates instances or calls setup.
      * No Apps are selected implicitly. Omit kinds or pass [] to skip.
-     * Select Slide / Presentation / MediaPlayer / DocsViewer explicitly.
+     * Select Slide / Presentation / Plyr / Quill explicitly.
      * Slide must first be registered by the host.
      */
     public static preloadApps(kinds?: readonly string[]): Promise<void> {

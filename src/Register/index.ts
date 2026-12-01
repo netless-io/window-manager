@@ -125,7 +125,7 @@ export const appRegister = new AppRegister();
 
 /** Room-independent built-in class preparation; never calls App.setup. */
 export async function preloadBuiltinApps(kinds: readonly string[] = []): Promise<void> {
-    const allowed = new Set(["Slide", "Presentation", "MediaPlayer", "DocsViewer"]);
+    const allowed = new Set(["Slide", "Presentation", "Plyr", "Quill"]);
     // Validate the complete selection before starting any network work.
     const loaders = [...new Set(kinds)].map(kind => {
         if (!allowed.has(kind)) throw new Error(`Unsupported preload app: ${kind}`);
