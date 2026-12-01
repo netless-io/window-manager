@@ -1,6 +1,6 @@
 {
   "name": "@netless/window-manager",
-  "version": "2.0.0",
+  "version": "2.0.0-beta.0",
   "description": "Multi-window mode for Netless Whiteboard",
   "author": "l1shen <lishen1635@gmail.com> (https://github.com/l1shen)",
   "license": "MIT",
@@ -23,7 +23,7 @@
   },
   "peerDependencies": {
     "jspdf": "2.5.1",
-    "white-web-sdk": "^3.0.0"
+    "white-web-sdk": "^3.0.0-beta.0"
   },
   "peerDependenciesMeta": {
     "jspdf": {
@@ -71,7 +71,7 @@
     "typescript": "^4.5.5",
     "vite": "^2.9.9",
     "vitest": "^0.14.1",
-    "white-web-sdk": "^3.0.0",
+    "white-web-sdk": "^3.0.0-beta.0",
     "@netless/app-quill": "1.0.0",
     "@netless/app-plyr": "0.2.14"
   }

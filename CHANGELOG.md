@@ -1,5 +1,11 @@
 ## Unreleased
 
+## 2.0.0-beta.0
+
+- 由 White SDK 3 的入房流程初始化 WindowManager，通过 room.windowManager 访问。
+- 保留强制最大化和课件懒加载。多窗口可使用原白板或 Appliance。
+- 内置 Quill 1.0.0、Plyr 0.2.14 和 Presentation，移除内置 DocsViewer 与 MediaPlayer。
+
 ## 1.0.30 (2026-11-30)
 
 - 修复远端关闭课件与重连期间的窗口恢复。跳过已删除的记录，清理残留窗口，并在焦点未变化时避免重复发布场景。
