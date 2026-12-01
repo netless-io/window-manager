@@ -16,10 +16,10 @@
     "@netless/app-little-white-board": "link:../../app-little-white-board",
     "@netless/app-docs-viewer": "0.2.21",
     "@netless/app-media-player": "0.1.6",
-    "@netless/app-plyr": "0.2.6-beta.3",
+    "@netless/app-plyr": "0.2.14",
     "@netless/app-presentation": "0.1.13",
-    "@netless/app-slide": "0.2.106",
-    "@netless/appliance-plugin": "file:../../appliance-plugin",
+    "@netless/app-slide": "0.2.108",
+    "@netless/appliance-plugin": "1.1.50",
     "@netless/telebox-insider": "0.3.2",
     "@netless/video-js-plugin": "^0.3.7",
     "@netless/window-manager": "link:..",
@@ -30,7 +30,7 @@
     "react": "^17.0.2",
     "react-dom": "^17.0.2",
     "video.js": "^7.14.3",
-    "white-web-sdk": "2.16.59"
+    "white-web-sdk": "2.16.64"
   },
   "devDependencies": {
     "@babel/core": "^7.14.8",

@@ -356,7 +356,9 @@ describe("AppManager lazy runtime cache", () => {
     it("remote authoritative focus immediately supersedes a pending focusApp request", () => {
         const manager = createLazyManager(3) as any;
         const resolve = vi.fn();
-        manager._prevFocused = "remote-app";
+        manager._prevFocused = "previous-app";
+        manager.appProxies = new Map();
+        manager.scheduleLazyIntent = vi.fn();
         manager.pendingFocusCommit = {
             appId: "local-app",
             resolve,

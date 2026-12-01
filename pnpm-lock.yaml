@@ -131,7 +131,7 @@ importers:
         version: 0.14.2(@vitest/ui@0.14.2)(jsdom@19.0.0)(less@4.6.4)
       white-web-sdk:
         specifier: ^2.16.60
-        version: 2.16.60
+        version: 2.16.64
 
 packages:
 
@@ -3374,8 +3374,8 @@ packages:
     engines: {node: '>= 8'}
     hasBin: true
 
-  white-web-sdk@2.16.60:
-    resolution: {integrity: sha512-l+gCCEzBfa3+0qwGfZTGpZmiV+Fe9RRUB5XgaQBAJAvGeHID+1U5suJYtGMHpNBsb2x2tAM1M0ST6/tI24lW4Q==}
+  white-web-sdk@2.16.64:
+    resolution: {integrity: sha512-6k7FxH4JLysVjtXgavMuZZuw9nEPMV4SYY4dF6j2tbeQdJb/iSfYFg5iBGoiWfSIcPtjS+f5one5XeMBBD9/zw==}
     hasBin: true
     peerDependencies:
       agora-foundation: 3.11.1-rc.1 || 3.11.1
@@ -6874,7 +6874,7 @@ snapshots:
     dependencies:
       isexe: 2.0.0
 
-  white-web-sdk@2.16.60:
+  white-web-sdk@2.16.64:
     dependencies:
       '@juggle/resize-observer': 3.4.0
       '@netless/canvas-polyfill': 0.0.4

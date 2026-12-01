@@ -57,6 +57,32 @@ function fixture(real = false) {
 }
 afterEach(() => { vi.useRealTimers(); vi.restoreAllMocks(); });
 
+it.each([undefined, "A"])("keeps pending focus when Storage setup repeats the unchanged focus %s", async previousId => {
+    const f = fixture();
+    const setup = deferred();
+    if (previousId) f.app(previousId).isSetup = true;
+    f.app("B", setup.promise);
+    f.attributes.focus = previousId;
+    f.manager._prevFocused = previousId;
+    f.manager.activeLazyAppId = previousId;
+    f.manager.boxManager.getBox = vi.fn(() => ({ zIndex: 1 }));
+    f.manager.boxManager.getTopBox = vi.fn(() => ({ zIndex: 1 }));
+    f.manager.boxManager.setZIndex = vi.fn();
+    f.manager.boxManager.teleBoxManager = { makeBoxTop: vi.fn() };
+    let settled = false;
+    const focus = f.manager.requestFocusAndWait("B").then((result: boolean) => { settled = true; return result; });
+    await flush();
+    // Creating an App Storage can invalidate the Attributes autorun while
+    // lazy setup deliberately leaves shared focus at the previous value.
+    f.manager.handleFocusChange(previousId);
+    await flush();
+    expect(settled).toBe(false);
+    setup.resolve();
+    await flush();
+    expect(await focus).toBe(true);
+    expect(f.attributes.focus).toBe("B");
+});
+
 it("keeps focus and zIndex unchanged during setup, then commits one reserved level", async () => {
     const f = fixture();
     const setup = deferred();
@@ -1193,6 +1219,32 @@ it("publishes the scene of a warm App without setting it up again", async () => 
     expect(b.ensureSetup).not.toHaveBeenCalled();
     expect(b.setViewFocusScenePath).toHaveBeenCalledOnce();
     expect(b.setScenePath).toHaveBeenCalledOnce();
+});
+
+it("does not republish the unchanged focused scene when another App is removed", async () => {
+    const f = fixture();
+    const b = f.app("B");
+    f.app("removed");
+    b.isSetup = true;
+    f.focus("B");
+    await flush();
+    expect(b.setScenePath).toHaveBeenCalledOnce();
+    b.setScenePath.mockClear();
+    b.setViewFocusScenePath.mockClear();
+
+    // A remote close changes the descriptors while the surviving App remains
+    // focused. Re-publishing here can arrive after that App's later deletion.
+    delete (f.attributes.apps as Record<string, unknown>).removed;
+    f.manager.appProxies.delete("removed");
+    f.manager.boxManager.boxSize = 1;
+    f.manager.boxManager.getBox.mockReturnValue({ zIndex: 1 });
+    f.manager.focusByAttributes(f.attributes.apps);
+    await flush();
+
+    expect(b.setViewFocusScenePath).toHaveBeenCalledOnce();
+    expect(b.setScenePath).not.toHaveBeenCalled();
+    expect(f.manager.activeLazyAppId).toBe("B");
+    expect(f.attributes.focus).toBe("B");
 });
 
 it("does not focus a stale App if scene publication is superseded", async () => {

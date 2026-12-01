@@ -60,7 +60,32 @@ const createProxy = () => {
     return { proxy, logger };
 };
 
+const setupMetrics = (logger: ReturnType<typeof createProxy>["logger"]) => logger.info.mock.calls
+    .map(([message]) => message as string)
+    .filter(message => message.startsWith("[WindowManager][app-setup] "))
+    .map(message => JSON.parse(message.slice("[WindowManager][app-setup] ".length)));
+
 describe("AppProxy setup diagnostics", () => {
+    it("reports terminal Slide setup failure and suppresses removed Apps", () => {
+        const { proxy } = createProxy();
+        proxy.setupRunGeneration = 1;
+        proxy.appContext = { dispatchAppEvent: vi.fn() };
+        proxy.handleSetupFailure(new Error("first render failed"));
+        expect(proxy.appContext.dispatchAppEvent).toHaveBeenCalledWith("roomInitializationProgress",
+            expect.objectContaining({status:"error",appGeneration:2,sourceEpochMs:expect.any(Number),sourceMonoMs:expect.any(Number)}));
+        proxy.appContext.dispatchAppEvent.mockClear();
+        proxy.status = "destroyed";
+        proxy.handleSetupFailure(new Error("late failure"));
+        expect(proxy.appContext.dispatchAppEvent).not.toHaveBeenCalled();
+    });
+
+    it("exposes one-based initialization generations across rebuilds", () => {
+        const { proxy } = createProxy();
+        proxy.setupRunGeneration = 0;
+        expect(proxy.initializationGeneration).toBe(1);
+        proxy.setupRunGeneration++;
+        expect(proxy.initializationGeneration).toBe(2);
+    });
     it("reports only committed local focus to a lazy App context", () => {
         const { proxy } = createProxy();
         proxy.manager.lazySetupEnabled = true;
@@ -596,6 +621,7 @@ describe("AppProxy setup diagnostics", () => {
     it("logs one hydrate timeout while setup remains pending", async () => {
         vi.useFakeTimers();
         const { proxy, logger } = createProxy();
+        proxy.manager.windowManger.appSetupMaxRetries = 0;
         let resolveSetup!: (value: object) => void;
         const setupPromise = new Promise<object>(resolve => {
             resolveSetup = resolve;
@@ -624,6 +650,7 @@ describe("AppProxy setup diagnostics", () => {
         vi.useFakeTimers();
         const { proxy, logger } = createProxy();
         proxy.manager.lazySetupEnabled = true;
+        proxy.manager.windowManger.appSetupMaxRetries = 0;
         let resolveSetup!: (result: object) => void;
         const setup = new Promise<object>(resolve => { resolveSetup = resolve; });
         const teardown = vi.fn().mockResolvedValue(undefined);
@@ -643,20 +670,157 @@ describe("AppProxy setup diagnostics", () => {
         expect(proxy.isSetup).toBe(false);
     });
 
+    it("keeps a single setup alive through doubled waits and logs successful timing", async () => {
+        vi.useFakeTimers();
+        vi.spyOn(performance, "now").mockImplementation(() => Date.now());
+        const { proxy, logger } = createProxy();
+        proxy.manager.lazySetupEnabled = true;
+        proxy.setupRunGeneration = 0;
+        let resolveSetup!: (result: object) => void;
+        const setup = new Promise<object>(resolve => { resolveSetup = resolve; });
+        const app = { setup: vi.fn(() => setup) };
+        const pending = proxy.runAppSetup("app-1", app, {});
+        vi.advanceTimersByTime(35_000);
+        expect(logger.warn).not.toHaveBeenCalled();
+        const result = {};
+        resolveSetup(result);
+        expect(await pending).toEqual({ succeeded: true, result });
+        const metrics = setupMetrics(logger);
+        expect(metrics.map(record => record.status)).toEqual(["start", "retry", "retry", "success"]);
+        expect(metrics.filter(record => record.status === "retry").map(record => record.timeoutMs))
+            .toEqual([20_000, 40_000]);
+        expect(metrics[3]).toMatchObject({ kind: "Slide", appId: "app-1", generation: 1,
+            lazy: true, retry: 2, maxRetries: 3, timeoutMs: 40_000, elapsedMs: 35_000 });
+        expect(app.setup).toHaveBeenCalledOnce();
+        expect(vi.getTimerCount()).toBe(0);
+    });
+
+    it("starts the next wait when a delayed timer actually runs", async () => {
+        vi.useFakeTimers();
+        let mono = 0;
+        vi.spyOn(performance, "now").mockImplementation(() => mono);
+        const { proxy, logger } = createProxy();
+        proxy.manager.lazySetupEnabled = true;
+        let resolveSetup!: (result: object) => void;
+        const pending = proxy.runAppSetup("app-1", {
+            setup: () => new Promise(resolve => { resolveSetup = resolve; }),
+        }, {});
+        // The old device's 10s timer could not execute until about 31s.
+        mono = 31_000;
+        vi.advanceTimersByTime(10_000);
+        expect(setupMetrics(logger)[1]).toMatchObject({ status: "retry", retry: 1,
+            elapsedMs: 31_000, timeoutMs: 20_000, deadlineOverrunMs: 21_000 });
+        mono = 34_000;
+        resolveSetup({});
+        expect(await pending).toMatchObject({ succeeded: true });
+        expect(vi.getTimerCount()).toBe(0);
+    });
+
+    it.each([3, 4])("exhausts exactly %s retries without recreating the runtime", async maxRetries => {
+        vi.useFakeTimers();
+        vi.spyOn(performance, "now").mockImplementation(() => Date.now());
+        const { proxy, logger } = createProxy();
+        proxy.manager.lazySetupEnabled = true;
+        proxy.manager.windowManger.appSetupMaxRetries = maxRetries;
+        proxy.setupRunGeneration = 0;
+        const app = { setup: vi.fn(() => new Promise(() => {})) };
+        const pending = proxy.runAppSetup("app-1", app, {});
+        let settled = false;
+        void pending.then(() => { settled = true; });
+        const totalMs = 10_000 * (2 ** (maxRetries + 1) - 1);
+        vi.advanceTimersByTime(totalMs - 1);
+        await Promise.resolve();
+        expect(settled).toBe(false);
+        vi.advanceTimersByTime(1);
+        expect(await pending).toMatchObject({ succeeded: false });
+        const metrics = setupMetrics(logger);
+        expect(metrics.map(record => record.status)).toEqual([
+            "start", ...Array(maxRetries).fill("retry"), "timeout",
+        ]);
+        expect(metrics[metrics.length - 1]).toMatchObject({ retry: maxRetries, maxRetries,
+            timeoutMs: 10_000 * 2 ** maxRetries, elapsedMs: totalMs, deadlineOverrunMs: 0 });
+        expect(app.setup).toHaveBeenCalledOnce();
+        expect(vi.getTimerCount()).toBe(0);
+    });
+
+    it("reports late completion separately when zero retries are configured", async () => {
+        vi.useFakeTimers();
+        vi.spyOn(performance, "now").mockImplementation(() => Date.now());
+        const { proxy, logger } = createProxy();
+        proxy.manager.lazySetupEnabled = true;
+        proxy.manager.windowManger.appSetupMaxRetries = 0;
+        proxy.setupRunGeneration = 0;
+        let resolveSetup!: (result: object) => void;
+        const setup = new Promise<object>(resolve => { resolveSetup = resolve; });
+        const pending = proxy.runAppSetup("app-1", { setup: () => setup }, {});
+        vi.advanceTimersByTime(9_999);
+        expect(logger.warn).not.toHaveBeenCalled();
+        vi.advanceTimersByTime(1);
+        expect(await pending).toMatchObject({ succeeded: false });
+        vi.advanceTimersByTime(3_000);
+        resolveSetup({});
+        await Promise.resolve();
+        const metrics = setupMetrics(logger);
+        expect(metrics.map(record => record.status)).toEqual(["start", "timeout", "late-success"]);
+        expect(metrics[1]).toMatchObject({ retry: 0, maxRetries: 0, timeoutMs: 10_000,
+            elapsedMs: 10_000, deadlineOverrunMs: 0 });
+        expect(metrics[2]).toMatchObject({ elapsedMs: 13_000, canTeardown: false });
+    });
+
+    it("fails explicit setup errors immediately during a retry wait", async () => {
+        vi.useFakeTimers();
+        const { proxy, logger } = createProxy();
+        proxy.manager.lazySetupEnabled = true;
+        let rejectSetup!: (reason: Error) => void;
+        const setup = new Promise((_, reject) => { rejectSetup = reject; });
+        const app = { setup: vi.fn(() => setup) };
+        const pending = proxy.runAppSetup("app-1", app, {});
+        vi.advanceTimersByTime(10_000);
+        const error = new Error("resource failed");
+        rejectSetup(error);
+        expect(await pending).toEqual({ succeeded: false, error });
+        expect(app.setup).toHaveBeenCalledOnce();
+        expect(setupMetrics(logger).map(record => record.status)).toEqual(["start", "retry", "error"]);
+        expect(vi.getTimerCount()).toBe(0);
+    });
+
     it("does not report a lazy setup timeout as an app failure after intentional destroy", async () => {
         vi.useFakeTimers();
         const { proxy, logger } = createProxy();
         proxy.manager.lazySetupEnabled = true;
+        proxy.manager.windowManger.appSetupMaxRetries = 0;
         let resolveSetup!: (result: object) => void;
         const setup = new Promise<object>(resolve => { resolveSetup = resolve; });
         const pending = proxy.runAppSetup("app-1", { setup: () => setup }, {});
 
         await proxy.destroy(false, false, true);
-        vi.advanceTimersByTime(10_000);
         expect(await pending).toMatchObject({ succeeded: false });
+        expect(setupMetrics(logger).map(record => record.status)).toEqual(["start", "aborted"]);
+        expect(vi.getTimerCount()).toBe(0);
+        vi.advanceTimersByTime(150_000);
+        expect(logger.warn).not.toHaveBeenCalled();
         expect(logger.error).not.toHaveBeenCalled();
         resolveSetup({});
         await Promise.resolve();
+    });
+
+    it.each([false, true])("releases a resolved result once when destroy races its delivery (%s)", async yieldBeforeDestroy => {
+        vi.useFakeTimers();
+        const { proxy } = createProxy();
+        proxy.manager.lazySetupEnabled = true;
+        let resolveSetup!: (result: object) => void;
+        const setup = new Promise<object>(resolve => { resolveSetup = resolve; });
+        const app = { setup: () => setup, teardown: vi.fn().mockResolvedValue(undefined) };
+        const result = {};
+        const pending = proxy.runAppSetup("app-1", app, {});
+        resolveSetup(result);
+        if (yieldBeforeDestroy) await Promise.resolve();
+        const closing = proxy.destroy(false, false, true);
+        expect(await pending).toMatchObject({ succeeded: false });
+        await closing;
+        expect(app.teardown).toHaveBeenCalledOnce();
+        expect(app.teardown).toHaveBeenCalledWith({}, result);
+        expect(vi.getTimerCount()).toBe(0);
     });
 
     it("closes a retained Slide outside the cache through the real destroy lifecycle", async () => {
