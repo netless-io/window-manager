@@ -6,7 +6,7 @@ import { AppListeners } from "./AppListener";
 import { AppProxy } from "./App";
 import type { AppBoxSizeSyncOptions } from "./App/AppBoxSizeSynchronizer";
 import { appRegister } from "./Register";
-import { autorun, isPlayer, isRoom, ScenePathType, UpdateEventKind } from "white-web-sdk";
+import { autorun, isPlayer, isRoom, PlayerPhase, ScenePathType, UpdateEventKind } from "white-web-sdk";
 
 /**
  * Default `maxCachedAppsInMaximizedMode` while lazy setup is enabled.
@@ -16,7 +16,7 @@ export const DEFAULT_MAX_CACHED_APPS_IN_MAXIMIZED_MODE = 4;
 import { boxEmitter } from "./BoxEmitter";
 import { calculateNextIndex } from "./Page";
 import { callbacks } from "./callback";
-import { debounce, get, isInteger, orderBy } from "lodash";
+import { cloneDeep, debounce, get, isInteger, orderBy } from "lodash";
 import { internalEmitter } from "./InternalEmitter";
 import { createAttributesDelegate, Fields } from "./AttributesDelegate";
 import type { AttributesDelegate } from "./AttributesDelegate";
@@ -49,7 +49,7 @@ import type {
     RoomState,
     MemberState,
 } from "white-web-sdk";
-import type { AddAppParams, BaseInsertParams, TeleBoxRect } from "./index";
+import type { AddAppParams, BaseInsertParams, TeleBoxRect, WindowMangerAttributes } from "./index";
 import type {
     BoxBlurredPayload,
     BoxClosePayload,
@@ -146,6 +146,7 @@ export class AppManager {
     /** Watchdog so a focusApp() promise never dangles when the lazy focus queue cannot commit. */
     public focusCommitWatchdogTimeout = 30_000;
     private destroyed = false;
+    private replayDestroyAttributes?: WindowMangerAttributes;
     // Serial queue for real app.setup() execution. AppCreateQueue only serializes
     // AppProxy/Box creation; this queue waits until each setup actually finishes.
     private setupTaskQueue = new SetupQueue();
@@ -1160,7 +1161,7 @@ export class AppManager {
     }
 
     public get attributes() {
-        return this.windowManger.attributes;
+        return this.replayDestroyAttributes ?? this.windowManger.attributes;
     }
 
     public get canOperate() {
@@ -2799,6 +2800,11 @@ export class AppManager {
     }
 
     public destroy() {
+        if (this.destroyed) return;
+        if (isPlayer(this.displayer) && this.displayer.phase !== PlayerPhase.Stopped) {
+            // Async App destroy listeners can run after Player.stop() releases the recording.
+            this.replayDestroyAttributes = cloneDeep(this.windowManger.attributes);
+        }
         this.destroyed = true;
         this.attributesUpdateCallback.cancel();
         if (this.pendingAddSetupWaiter) {
