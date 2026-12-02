@@ -151,7 +151,8 @@ export type setAppOptions = AddAppOptions & { appOptions?: any };
 
 const SlideAppKind = "Slide" as const;
 const PresentationAppKind = BuiltinApps.Presentation as "Presentation";
-const DocsViewerAppKind = BuiltinApps.DocsViewer as "DocsViewer";
+// Optional externally registered app; no DocsViewer runtime is bundled.
+const DocsViewerAppKind = "DocsViewer" as const;
 
 const MAX_CACHED_APPS_SANE_LIMIT = 10;
 
@@ -342,6 +343,18 @@ export class WindowManager
     implements PageController
 {
     public static readonly kind = "WindowManager";
+    public static readonly whiteSdkIntegration = {
+        version: 1 as const,
+        role: "window-manager" as const,
+        async create({ displayer, options, applianceEnabled }: any): Promise<WindowManager> {
+            return WindowManager.mount({ ...options, room: displayer, supportAppliancePlugin: applianceEnabled });
+        },
+    };
+    public get appliance() { return this.displayer.appliance; }
+    public get usesAppliance(): boolean {
+        return (this.displayer as any).whiteboardRenderer === "appliance" ||
+            Boolean(this.displayer.appliance) || Boolean(WindowManager.params?.supportAppliancePlugin);
+    }
     public static displayer: Displayer;
     public static wrapper?: HTMLElement;
     public static sizer?: HTMLElement;
@@ -484,6 +497,11 @@ export class WindowManager
         params: MountParams,
         extendClass?: ExtendClass
     ): Promise<WindowManager> {
+        const existing = params.room.windowManager;
+        if (existing) {
+            if (params.container) existing.bindContainer(params.container);
+            return existing;
+        }
         const dynamicLocalOverrides: string[] = [];
         params = applyDynamicMountParams(params, isRoom(params.room), path =>
             dynamicLocalOverrides.push(path)
@@ -953,7 +971,15 @@ export class WindowManager
         return appRegister.registered;
     }
 
-    public bindContainer(container: HTMLElement) {
+    public bindContainer(container: HTMLElement | null) {
+        if (this._destroyed) throw new Error("[WindowManager]: manager was destroyed");
+        if (!container) {
+            WindowManager.playground?.remove();
+            return;
+        }
+        if (WindowManager.isCreated && WindowManager.playground && !WindowManager.playground.isConnected) {
+            container.appendChild(WindowManager.playground);
+        }
         if (isRoom(this.displayer) && this.room.phase !== RoomPhase.Connected) {
             throw new Errors.BindContainerRoomPhaseInvalidError();
         }
@@ -1015,7 +1041,7 @@ export class WindowManager
     /**
      * Load App JavaScript only; never creates instances or calls setup.
      * No Apps are selected implicitly. Omit kinds or pass [] to skip.
-     * Select Slide / Presentation / MediaPlayer / DocsViewer explicitly.
+     * Select Slide / Presentation / Plyr / Quill / LittleBoard explicitly.
      * Slide must first be registered by the host.
      */
     public static preloadApps(kinds?: readonly string[]): Promise<void> {
@@ -3206,3 +3232,9 @@ export type { BuiltinAppOptions } from "./BuiltinApps";
 export type { PublicEvent } from "./callback";
 
 export * from "./ExtendPluginManager";
+
+/** Importing WindowManager enables precise types without making it a required SDK peer. */
+declare module "white-web-sdk" {
+    interface WindowManagerRuntime extends WindowManager {}
+    interface WindowManagerConfiguration extends Omit<MountParams, "room"> {}
+}

@@ -1,6 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
-vi.mock("white-web-sdk", () => ({ WhiteVersion: "2.16.57" }));
+vi.mock("white-web-sdk", () => ({ WhiteVersion: "3.0.0-beta.0" }));
 
 vi.mock("../src/index", () => ({
     WindowManager: class WindowManager {
@@ -8,7 +8,11 @@ vi.mock("../src/index", () => ({
     },
 }));
 
-import { setupWrapper } from "../src/Helper";
+import { checkVersion, setupWrapper } from "../src/Helper";
+
+it("accepts White SDK 3 beta at runtime", () => {
+    expect(checkVersion).not.toThrow();
+});
 
 describe("setupWrapper", () => {
     let root: HTMLDivElement;

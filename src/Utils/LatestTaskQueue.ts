@@ -48,7 +48,7 @@ export class LatestTaskQueue<T> {
     }
 
     public wake(): void {
-        clearTimeout(this.timer);
+        if (this.timer) clearTimeout(this.timer);
         this.timer = undefined;
         const pending = this.pending;
         const candidate = pending ?? this.active;
@@ -102,7 +102,7 @@ export class LatestTaskQueue<T> {
 
     public dispose(): void {
         this.disposed = true;
-        clearTimeout(this.timer);
+        if (this.timer) clearTimeout(this.timer);
         this.pending?.done();
         this.active?.done();
         this.pending = this.active = undefined;

@@ -80,7 +80,7 @@ export const addEmitterOnceListener = (event: any, listener: any) => {
     internalEmitter.once(event).then(listener);
 };
 
-export const notifyMainViewModeChange = debounce(
+export const notifyMainViewModeChange: import("lodash").DebouncedFunc<(callbacks: Emittery<PublicEvent>, mode: ViewVisionMode) => void> = debounce(
     (callbacks: Emittery<PublicEvent>, mode: ViewVisionMode) => {
         callbacks.emit("mainViewModeChange", mode);
     },
@@ -142,7 +142,8 @@ export const ensureValidScenePath = (scenePath: string) => {
 };
 
 export const getVersionNumber = (version: string) => {
-    const versionString = version
+    const [coreVersion] = version.split(/[+-]/, 1);
+    const versionString = coreVersion
         .split(".")
         .map(s => s.padStart(2, "0"))
         .join("");

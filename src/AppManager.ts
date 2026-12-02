@@ -6,7 +6,7 @@ import { AppListeners } from "./AppListener";
 import { AppProxy } from "./App";
 import type { AppBoxSizeSyncOptions } from "./App/AppBoxSizeSynchronizer";
 import { appRegister } from "./Register";
-import { autorun, isPlayer, isRoom, ScenePathType, UpdateEventKind } from "white-web-sdk";
+import { autorun, isPlayer, isRoom, PlayerPhase, ScenePathType, UpdateEventKind } from "white-web-sdk";
 
 /**
  * Default `maxCachedAppsInMaximizedMode` while lazy setup is enabled.
@@ -16,7 +16,7 @@ export const DEFAULT_MAX_CACHED_APPS_IN_MAXIMIZED_MODE = 4;
 import { boxEmitter } from "./BoxEmitter";
 import { calculateNextIndex } from "./Page";
 import { callbacks } from "./callback";
-import { debounce, get, isInteger, orderBy } from "lodash";
+import { cloneDeep, debounce, get, isInteger, orderBy } from "lodash";
 import { internalEmitter } from "./InternalEmitter";
 import { createAttributesDelegate, Fields } from "./AttributesDelegate";
 import type { AttributesDelegate } from "./AttributesDelegate";
@@ -49,7 +49,7 @@ import type {
     RoomState,
     MemberState,
 } from "white-web-sdk";
-import type { AddAppParams, BaseInsertParams, TeleBoxRect } from "./index";
+import type { AddAppParams, BaseInsertParams, TeleBoxRect, WindowMangerAttributes } from "./index";
 import type {
     BoxBlurredPayload,
     BoxClosePayload,
@@ -146,6 +146,7 @@ export class AppManager {
     /** Watchdog so a focusApp() promise never dangles when the lazy focus queue cannot commit. */
     public focusCommitWatchdogTimeout = 30_000;
     private destroyed = false;
+    private replayDestroyAttributes?: WindowMangerAttributes;
     // Serial queue for real app.setup() execution. AppCreateQueue only serializes
     // AppProxy/Box creation; this queue waits until each setup actually finishes.
     private setupTaskQueue = new SetupQueue();
@@ -955,7 +956,7 @@ export class AppManager {
         this.mainViewProxy = new MainViewProxy(this);
         this.viewManager = new ViewManager(this.displayer);
         this.appListeners = new AppListeners(this);
-        this.displayer.callbacks.on(this.eventName, this.displayerStateListener);
+        (this.displayer.callbacks as import("white-web-sdk").Callbacks<any>).on(this.eventName, this.displayerStateListener);
         this.appListeners.addListeners();
 
         this.refresher = reconnectRefresher;
@@ -1160,7 +1161,7 @@ export class AppManager {
     }
 
     public get attributes() {
-        return this.windowManger.attributes;
+        return this.replayDestroyAttributes ?? this.windowManger.attributes;
     }
 
     public get canOperate() {
@@ -1295,7 +1296,9 @@ export class AppManager {
         this.focusByAttributes(this.attributes.apps);
         this._prevFocused = this.store.focus;
 
-        if (!WindowManager.supportAppliancePlugin) {
+        // SDK-integrated Appliance Views emit the same history callbacks as builtin Views.
+        // Only legacy Appliance supplies its own WindowManager emitter adapter.
+        if (!this.windowManger.usesAppliance || (this.displayer as any).whiteboardRenderer === "appliance") {
             this.sideEffectManager.add(() => {
                 const redoUndo = new RedoUndo({
                     mainView: () => this.mainViewProxy.view,
@@ -2127,7 +2130,7 @@ export class AppManager {
         );
     }
 
-    public attributesUpdateCallback = debounce(
+    public attributesUpdateCallback: import("lodash").DebouncedFunc<(apps: any) => Promise<void>> = debounce(
         (apps: any) => this._attributesUpdateCallback(apps),
         100
     );
@@ -2240,7 +2243,9 @@ export class AppManager {
                 }
             }
             if (this.lazySetupEnabled) {
-                setTimeout(() => this.focusByAttributes(this.attributes.apps), 100);
+                setTimeout(() => {
+                    if (!this.destroyed) this.focusByAttributes(this.attributes.apps);
+                }, 100);
             }
         }
     }
@@ -2795,6 +2800,11 @@ export class AppManager {
     }
 
     public destroy() {
+        if (this.destroyed) return;
+        if (isPlayer(this.displayer) && this.displayer.phase !== PlayerPhase.Stopped) {
+            // Async App destroy listeners can run after Player.stop() releases the recording.
+            this.replayDestroyAttributes = cloneDeep(this.windowManger.attributes);
+        }
         this.destroyed = true;
         this.attributesUpdateCallback.cancel();
         if (this.pendingAddSetupWaiter) {
@@ -2810,7 +2820,7 @@ export class AppManager {
         if (this.pendingFocusCommit) {
             this.settlePendingFocusCommit(this.pendingFocusCommit.appId, false);
         }
-        this.displayer.callbacks.off(this.eventName, this.displayerStateListener);
+        (this.displayer.callbacks as import("white-web-sdk").Callbacks<any>).off(this.eventName, this.displayerStateListener);
         this.displayer.callbacks.off("onEnableWriteNowChanged", this.displayerWritableListener);
         this.appListeners.removeListeners();
         boxEmitter.clearListeners();
