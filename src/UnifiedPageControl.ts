@@ -4,10 +4,13 @@ export type DocsEvent =
     | "prevStep"
     | "nextStep"
     | "jumpToPage"
-    | "scalePage";
+    | "scalePage"
+    | "setEditorMode";
 
-/** `mainView` or a concrete Slide/Presentation appId. */
+/** `mainView` or a concrete appId. */
 export type DocsEventTarget = string;
+
+export type DocsEditorMode = "editor" | "annotation";
 
 export type DocsEventOptions = {
     target?: DocsEventTarget;
@@ -17,6 +20,8 @@ export type DocsEventOptions = {
     page?: number;
     /** Scale relative to the fitted content size. `1` means fitted size. */
     scale?: number;
+    /** Required for setEditorMode. */
+    mode?: DocsEditorMode;
 };
 
 export type PageScaleRange = {

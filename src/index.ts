@@ -79,6 +79,7 @@ import type {
 import type { AppProxy } from "./App";
 import type { PublicEvent } from "./callback";
 export type {
+    DocsEditorMode,
     DocsEvent,
     DocsEventTarget,
     DocsEventOptions,
@@ -98,6 +99,7 @@ import {
     UnifiedPageControlTracker,
 } from "./UnifiedPageControl";
 import type {
+    DocsEditorMode,
     DocsEvent,
     DocsEventOptions,
     DocsEventTarget,
@@ -1736,8 +1738,8 @@ export class WindowManager
     }
 
     /**
-     * Dispatches a unified document command. The result only means that the
-     * command was accepted. unifiedPageStateChange reports the observed state.
+     * Dispatches a unified document command. unifiedPageStateChange reports
+     * the observed page or scale after a page command is accepted.
      */
     public dispatchDocsEvent(
         event: DocsEvent,
@@ -1746,7 +1748,7 @@ export class WindowManager
         if (this._destroyed) {
             return this.rejectDocsEvent("stateUnavailable", "window manager was destroyed");
         }
-        this.ensureUnifiedPageStateListeners();
+        if (event !== "setEditorMode") this.ensureUnifiedPageStateListeners();
         if (!options || typeof options !== "object" || Array.isArray(options))
             return this.rejectDocsEvent("invalidOptions", "options must be an object");
         if (
@@ -1755,7 +1757,8 @@ export class WindowManager
             event !== "prevStep" &&
             event !== "nextStep" &&
             event !== "jumpToPage" &&
-            event !== "scalePage"
+            event !== "scalePage" &&
+            event !== "setEditorMode"
         ) {
             return this.rejectDocsEvent("invalidEvent", `unknown docs event: ${String(event)}`);
         }
@@ -1765,6 +1768,9 @@ export class WindowManager
                 "invalidOptions",
                 "target and appId must not specify different targets"
             );
+        }
+        if (event === "setEditorMode") {
+            return this.dispatchQuillEditorMode(target, options.mode);
         }
         if (target === "mainView") {
             if (!this.canOperate)
@@ -2072,6 +2078,53 @@ export class WindowManager
                 );
             });
         return this.acceptDocsEvent();
+    }
+
+    private dispatchQuillEditorMode(
+        target: DocsEventTarget,
+        mode: DocsEditorMode | undefined
+    ): Promise<DispatchDocsEventResult> {
+        if (mode !== "editor" && mode !== "annotation") {
+            return this.rejectDocsEvent("invalidOptions", 'mode must be "editor" or "annotation"');
+        }
+        const app = target === "mainView" ? undefined : this.queryOne(target);
+        const kind = app?.kind ?? this.apps?.[target]?.kind;
+        if (target !== "mainView" && !kind) {
+            return this.rejectDocsEvent("targetNotFound", `app ${target} was not found`);
+        }
+        if (kind !== BuiltinApps.Quill) {
+            return this.rejectDocsEvent("eventNotSupported", "setEditorMode requires a Quill app");
+        }
+        if (!app?.isSetup || app.isDestroyed || !app.appResult) {
+            return this.rejectDocsEvent("stateUnavailable", `Quill app ${target} is not ready`);
+        }
+        const { viewport } = app.appResult as {
+            viewport?: { setInputMode?: (mode: "edit" | "annotation") => boolean };
+        };
+        if (typeof viewport?.setInputMode !== "function") {
+            return this.rejectDocsEvent(
+                "eventNotSupported",
+                "This Quill app does not support setEditorMode"
+            );
+        }
+        if (mode === "annotation") {
+            if (!app.isWritable) {
+                return this.rejectDocsEvent("notWritable", `Quill app ${target} is not writable`);
+            }
+            if (!app.view) {
+                return this.rejectDocsEvent(
+                    "eventNotSupported",
+                    `Quill app ${target} has no annotation view`
+                );
+            }
+        }
+        try {
+            return viewport.setInputMode(mode === "editor" ? "edit" : mode)
+                ? this.acceptDocsEvent()
+                : this.rejectDocsEvent("commandFailed", `Quill app ${target} rejected setEditorMode`);
+        } catch (error) {
+            return this.rejectDocsEvent("commandFailed", String(error));
+        }
     }
 
     private acceptDocsEvent(): Promise<DispatchDocsEventResult> {
