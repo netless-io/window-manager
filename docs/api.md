@@ -299,6 +299,18 @@ The returned `Promise<DispatchDocsEventResult>` reports whether the command was 
 includes a stable reason and readable message when rejected. Observe `unifiedPageStateChange`
 for the actual page or relative scale after an accepted command.
 
+For a Quill app with input mode support, `setEditorMode` follows the same targeting rules.
+The required `mode` is either `"editor"` or `"annotation"`.
+
+```ts
+await manager.dispatchDocsEvent("setEditorMode", { target: quillAppId, mode: "annotation" })
+await manager.dispatchDocsEvent("setEditorMode", { mode: "editor" })
+```
+
+`accepted: true` means the local Quill input mode was set. Annotation mode requires a
+writable app with an annotation View and uses the current whiteboard tool. The Promise
+reports the mode command result, while `unifiedPageStateChange` reports page and scale changes.
+
 <h3 id="getPageState">getPageState</h3>
 
 > Read the current unified page state for mainView, DocsViewer, Slide, or Presentation.

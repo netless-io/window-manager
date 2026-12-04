@@ -43,8 +43,8 @@ importers:
         specifier: 0.1.14
         version: 0.1.14(jspdf@2.5.2)
       '@netless/app-quill':
-        specifier: 1.0.0
-        version: 1.0.0(white-web-sdk@3.0.0-beta.0)
+        specifier: 1.0.1
+        version: 1.0.1
       '@rollup/plugin-commonjs':
         specifier: ^20.0.0
         version: 20.0.0(rollup@4.60.1)
@@ -390,8 +390,8 @@ packages:
       jspdf:
         optional: true
 
-  '@netless/app-quill@1.0.0':
-    resolution: {integrity: sha512-uplZPwuN38HY6u2bwjaaxkwvd+asusE7tGVnwdmrgz7/Jv67H2BfO06YikXBoWStI6jDhSYBDbc/viNk9vEkgA==}
+  '@netless/app-quill@1.0.1':
+    resolution: {integrity: sha512-W40zw/styYh7SA8FnwGcQslOPhTUqxiP5cTofLJk/khjQB+wvGFQENt/DCluor29u7DGoOl0jcytZwDytfkoUQ==}
     peerDependencies:
       '@netless/appliance-plugin': ^1.1.45
       '@netless/window-manager': '>=1.0.12'
@@ -3704,7 +3704,7 @@ snapshots:
     optionalDependencies:
       jspdf: 2.5.2
 
-  '@netless/app-quill@1.0.0(white-web-sdk@3.0.0-beta.0)':
+  '@netless/app-quill@1.0.1':
     dependencies:
       '@wopjs/disposable': 0.1.24
       katex: 0.16.47
@@ -3713,8 +3713,6 @@ snapshots:
       quill-cursors: 4.3.0
       y-quill: 1.0.0(quill-cursors@4.3.0)(quill@2.0.3)(yjs@13.6.33)
       yjs: 13.6.33
-    optionalDependencies:
-      white-web-sdk: 3.0.0-beta.0
 
   '@netless/canvas-polyfill@0.0.4': {}
 

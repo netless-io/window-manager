@@ -309,8 +309,20 @@ App 时回退到 mainView。`page` 使用 1-based 页码。`scale` 是相对适�
 `{ accepted: false, reason: "outOfRange", message }`，不会 clamp。DocsViewer 不支持
 `scalePage`，固定返回 `{ accepted: false, reason: "eventNotSupported", message: "DocsViewer does not support scalePage" }`。
 
-返回的 `Promise<DispatchDocsEventResult>` 表示命令是否被接受；拒绝时包含稳定的 `reason`
+返回的 `Promise<DispatchDocsEventResult>` 表示命令是否被接受。拒绝时包含稳定的 `reason`
 和可读 `message`。命令接受后的实际页码或相对倍率通过 `unifiedPageStateChange` 观察。
+
+对支持输入模式切换的 Quill，`setEditorMode` 使用相同的目标规则。`mode` 必填，取
+`"editor"` 或 `"annotation"`。
+
+```ts
+await manager.dispatchDocsEvent("setEditorMode", { target: quillAppId, mode: "annotation" })
+await manager.dispatchDocsEvent("setEditorMode", { mode: "editor" })
+```
+
+`accepted: true` 表示目标 Quill 的本地输入模式已设置。批注模式需要白板 View 和写权限，
+并使用当前白板教具。该命令的结果通过 Promise 返回，页码和缩放继续通过
+`unifiedPageStateChange` 观察。
 
 <h3 id="getPageState">getPageState</h3>
 

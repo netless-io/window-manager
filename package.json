@@ -44,7 +44,7 @@
     "@netless/app-little-white-board": "0.0.5",
     "@netless/app-plyr": "0.2.14",
     "@netless/app-presentation": "0.1.14",
-    "@netless/app-quill": "1.0.0",
+    "@netless/app-quill": "1.0.1",
     "@rollup/plugin-commonjs": "^20.0.0",
     "@rollup/plugin-node-resolve": "^13.0.4",
     "@rollup/plugin-url": "^6.1.0",

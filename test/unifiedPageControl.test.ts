@@ -86,6 +86,80 @@ describe("unified page control", () => {
         );
     });
 
+    it("routes setEditorMode to the explicit or focused Quill app", async () => {
+        const manager = createManager();
+        const createQuill = () => ({
+            kind: "Quill",
+            isSetup: true,
+            isWritable: true,
+            view: {},
+            appResult: { viewport: { setInputMode: vi.fn(() => true) } },
+        });
+        const focused = createQuill();
+        const explicit = createQuill();
+        manager.queryOne = (id: string) => ({ focused, explicit }[id]);
+        Object.defineProperty(manager, "focused", { value: "focused" });
+        const onPageChange = vi.fn();
+        manager.emitter.on("unifiedPageStateChange", onPageChange);
+
+        await expect(
+            manager.dispatchDocsEvent("setEditorMode", { target: "explicit", mode: "annotation" })
+        ).resolves.toEqual({ accepted: true });
+        expect(explicit.appResult.viewport.setInputMode).toHaveBeenCalledWith("annotation");
+        expect(focused.appResult.viewport.setInputMode).not.toHaveBeenCalled();
+
+        await expect(manager.dispatchDocsEvent("setEditorMode", { mode: "editor" })).resolves.toEqual({
+            accepted: true,
+        });
+        expect(focused.appResult.viewport.setInputMode).toHaveBeenCalledWith("edit");
+        expect(onPageChange).not.toHaveBeenCalled();
+    });
+
+    it("validates setEditorMode and reports unavailable or unsupported Quill targets", async () => {
+        const manager = createManager();
+        const setInputMode = vi.fn(() => true);
+        const ready = {
+            kind: "Quill",
+            isSetup: true,
+            isWritable: true,
+            view: {},
+            appResult: { viewport: { setInputMode } },
+        };
+        const apps: Record<string, unknown> = {
+            readonly: { ...ready, isWritable: false },
+            legacy: { ...ready, view: undefined },
+            oldRuntime: { ...ready, appResult: {} },
+            destroyed: { ...ready, isDestroyed: true },
+            other: { kind: "Slide" },
+        };
+        manager.queryOne = (id: string) => apps[id];
+        Object.defineProperty(manager, "focused", { value: undefined });
+        Object.defineProperty(manager, "apps", { value: { lazy: { kind: "Quill" } } });
+
+        for (const [options, reason] of [
+            [{}, "invalidOptions"],
+            [{ mode: "edit" }, "invalidOptions"],
+            [{ mode: "annotation" }, "eventNotSupported"],
+            [{ target: "other", mode: "annotation" }, "eventNotSupported"],
+            [{ target: "oldRuntime", mode: "editor" }, "eventNotSupported"],
+            [{ target: "missing", mode: "annotation" }, "targetNotFound"],
+            [{ target: "lazy", mode: "annotation" }, "stateUnavailable"],
+            [{ target: "destroyed", mode: "annotation" }, "stateUnavailable"],
+            [{ target: "readonly", mode: "annotation" }, "notWritable"],
+            [{ target: "legacy", mode: "annotation" }, "eventNotSupported"],
+        ]) {
+            await expect(manager.dispatchDocsEvent("setEditorMode", options)).resolves.toMatchObject({
+                accepted: false,
+                reason,
+            });
+        }
+        expect(setInputMode).not.toHaveBeenCalled();
+        await expect(
+            manager.dispatchDocsEvent("setEditorMode", { target: "legacy", mode: "editor" })
+        ).resolves.toEqual({ accepted: true });
+        expect(setInputMode).toHaveBeenCalledWith("edit");
+    });
+
     it("reuses the existing DocsViewer controls in dispatchDocsEvent", async () => {
         const restore = registerAppKind("DocsViewer");
         const manager = createManager();
