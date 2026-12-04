@@ -1,5 +1,10 @@
 ## Unreleased
 
+## 2.0.0-beta.1
+
+- 新增 `dispatchDocsEvent("setEditorMode")`，用于切换当前客户端的 Quill 正文编辑与白板批注模式。
+- 将内置 `@netless/app-quill` 锁定至 `1.0.1`。输入模式与白板教具独立切换。
+
 ## 2.0.0-beta.0
 
 - 由 White SDK 3 的入房流程初始化 WindowManager，通过 room.windowManager 访问。
