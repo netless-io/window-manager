@@ -311,6 +311,11 @@ await manager.dispatchDocsEvent("setEditorMode", { mode: "editor" })
 writable app with an annotation View and uses the current whiteboard tool. The Promise
 reports the mode command result, while `unifiedPageStateChange` reports page and scale changes.
 
+Omitting `target` uses the room's shared focus. Pass an explicit appId to address a specific
+window when several Quill apps are open. Host-registered Quill apps can handle the command
+when their instances support input mode switching. Older instances without that capability
+return `eventNotSupported`.
+
 <h3 id="getPageState">getPageState</h3>
 
 > Read the current unified page state for mainView, DocsViewer, Slide, or Presentation.

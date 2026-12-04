@@ -324,6 +324,10 @@ await manager.dispatchDocsEvent("setEditorMode", { mode: "editor" })
 并使用当前白板教具。该命令的结果通过 Promise 返回，页码和缩放继续通过
 `unifiedPageStateChange` 观察。
 
+省略 `target` 时使用房间共享焦点，同一房间打开多个 Quill 窗口时可传入具体 appId
+以固定目标。宿主注册的 Quill 也可使用此命令，前提是实例提供输入模式切换。
+缺少该能力的旧版实例返回 `eventNotSupported`。
+
 <h3 id="getPageState">getPageState</h3>
 
 > 查询 mainView、DocsViewer、Slide 或 Presentation 当前的统一页面状态。
