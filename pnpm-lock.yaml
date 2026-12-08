@@ -35,7 +35,7 @@ importers:
         version: 0.2.11
       '@netless/app-little-white-board':
         specifier: 0.0.5
-        version: 0.0.5
+        version: 0.0.5(white-web-sdk@3.0.0-beta.0(react-dom@17.0.2(react@17.0.2))(react@17.0.2))
       '@netless/app-plyr':
         specifier: 0.2.14
         version: 0.2.14
@@ -43,8 +43,8 @@ importers:
         specifier: 0.1.14
         version: 0.1.14(jspdf@2.5.2)
       '@netless/app-quill':
-        specifier: 1.0.1
-        version: 1.0.1
+        specifier: 1.0.2
+        version: 1.0.2(white-web-sdk@3.0.0-beta.0(react-dom@17.0.2(react@17.0.2))(react@17.0.2))
       '@rollup/plugin-commonjs':
         specifier: ^20.0.0
         version: 20.0.0(rollup@4.60.1)
@@ -140,7 +140,7 @@ importers:
         version: 0.14.2(@vitest/ui@0.14.2)(jsdom@19.0.0)(less@4.6.4)
       white-web-sdk:
         specifier: ^3.0.0-beta.0
-        version: 3.0.0-beta.0
+        version: 3.0.0-beta.0(react-dom@17.0.2(react@17.0.2))(react@17.0.2)
 
 packages:
 
@@ -390,8 +390,8 @@ packages:
       jspdf:
         optional: true
 
-  '@netless/app-quill@1.0.1':
-    resolution: {integrity: sha512-W40zw/styYh7SA8FnwGcQslOPhTUqxiP5cTofLJk/khjQB+wvGFQENt/DCluor29u7DGoOl0jcytZwDytfkoUQ==}
+  '@netless/app-quill@1.0.2':
+    resolution: {integrity: sha512-NtPVbqx63y8JnoOhlN7Y3Es1ezjRhuuh2Wot0Ir5fsgTspcPzL7uvhMG9g7L7c21vlkHq36lLght0QWY9R6z/g==}
     peerDependencies:
       '@netless/appliance-plugin': ^1.1.45
       '@netless/window-manager': '>=1.0.12'
@@ -3696,7 +3696,9 @@ snapshots:
 
   '@juggle/resize-observer@3.4.0': {}
 
-  '@netless/app-little-white-board@0.0.5': {}
+  '@netless/app-little-white-board@0.0.5(white-web-sdk@3.0.0-beta.0(react-dom@17.0.2(react@17.0.2))(react@17.0.2))':
+    dependencies:
+      white-web-sdk: 3.0.0-beta.0(react-dom@17.0.2(react@17.0.2))(react@17.0.2)
 
   '@netless/app-plyr@0.2.14': {}
 
@@ -3704,7 +3706,7 @@ snapshots:
     optionalDependencies:
       jspdf: 2.5.2
 
-  '@netless/app-quill@1.0.1':
+  '@netless/app-quill@1.0.2(white-web-sdk@3.0.0-beta.0(react-dom@17.0.2(react@17.0.2))(react@17.0.2))':
     dependencies:
       '@wopjs/disposable': 0.1.24
       katex: 0.16.47
@@ -3713,6 +3715,8 @@ snapshots:
       quill-cursors: 4.3.0
       y-quill: 1.0.0(quill-cursors@4.3.0)(quill@2.0.3)(yjs@13.6.33)
       yjs: 13.6.33
+    optionalDependencies:
+      white-web-sdk: 3.0.0-beta.0(react-dom@17.0.2(react@17.0.2))(react@17.0.2)
 
   '@netless/canvas-polyfill@0.0.4': {}
 
@@ -6830,7 +6834,9 @@ snapshots:
       punycode: 1.4.1
       qs: 6.15.1
 
-  use-sync-external-store@1.7.0: {}
+  use-sync-external-store@1.7.0(react@17.0.2):
+    dependencies:
+      react: 17.0.2
 
   util-deprecate@1.0.2: {}
 
@@ -6986,7 +6992,7 @@ snapshots:
     dependencies:
       isexe: 2.0.0
 
-  white-web-sdk@3.0.0-beta.0:
+  white-web-sdk@3.0.0-beta.0(react-dom@17.0.2(react@17.0.2))(react@17.0.2):
     dependencies:
       '@juggle/resize-observer': 3.4.0
       '@netless/canvas-polyfill': 0.0.4
@@ -7002,11 +7008,13 @@ snapshots:
       mobx: 6.15.0
       protobufjs: 7.5.4
       query-string: 5.1.1
+      react: 17.0.2
+      react-dom: 17.0.2(react@17.0.2)
       regenerator-runtime: 0.13.11
       spark-md5: 3.0.2
       textarea-caret-ts: 4.1.1
       url-parse: 1.5.10
-      use-sync-external-store: 1.7.0
+      use-sync-external-store: 1.7.0(react@17.0.2)
       uuid: 7.0.3
 
   word-wrap@1.2.5: {}

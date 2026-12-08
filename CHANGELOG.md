@@ -1,5 +1,11 @@
 ## Unreleased
 
+## 2.0.0-beta.2
+
+- 将内置 `@netless/app-quill` 锁定至 `1.0.2`，修复命中隐含末尾换行后新笔迹整体左移的问题。
+- 空正文时禁用 Quill 批注入口；统一 `setEditorMode(annotation)` 沿用现有 `commandFailed` 拒绝结果。正文被本端或远端删空时，Quill 自动返回编辑模式。
+- 保持 `target` 可选、采用 focused 的规则和 `editor/annotation` 参数不变；补充空文本、只读与返回编辑的回归说明。
+
 ## 2.0.0-beta.1
 
 - 新增 `dispatchDocsEvent("setEditorMode")`，用于切换当前客户端的 Quill 正文编辑与白板批注模式。
