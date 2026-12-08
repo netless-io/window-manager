@@ -311,6 +311,13 @@ await manager.dispatchDocsEvent("setEditorMode", { mode: "editor" })
 writable app with an annotation View and uses the current whiteboard tool. The Promise
 reports the mode command result, while `unifiedPageStateChange` reports page and scale changes.
 
+The built-in Quill 1.0.2 also requires nonempty text (`editor.getText().trim()`). Empty
+documents disable the annotation toggle and reject annotation mode with the existing
+`commandFailed` result. Clearing the text locally or remotely returns that client's
+instance to editing; entering text again enables the toggle without changing modes.
+Returning to `"editor"` does not require nonempty text. Automatic input-mode changes do
+not emit page/scale events through `unifiedPageStateChange`.
+
 Omitting `target` uses the room's shared focus. Pass an explicit appId to address a specific
 window when several Quill apps are open. Host-registered Quill apps can handle the command
 when their instances support input mode switching. Older instances without that capability

@@ -160,6 +160,29 @@ describe("unified page control", () => {
         expect(setInputMode).toHaveBeenCalledWith("edit");
     });
 
+    it("preserves Quill empty-document rejection and accepts returning to editing", async () => {
+        const manager = createManager();
+        let hasText = false;
+        const setInputMode = vi.fn((mode: string) => mode === "edit" || hasText);
+        const app = {
+            kind: "Quill", isSetup: true, isWritable: true, view: {},
+            appResult: { viewport: { setInputMode } },
+        };
+        manager.queryOne = id => id === "focused" ? app : undefined;
+        Object.defineProperty(manager, "focused", { value: "focused" });
+        const onPageChange = vi.fn();
+        manager.emitter.on("unifiedPageStateChange", onPageChange);
+        await expect(manager.dispatchDocsEvent("setEditorMode", { mode: "annotation" }))
+            .resolves.toMatchObject({ accepted: false, reason: "commandFailed" });
+        await expect(manager.dispatchDocsEvent("setEditorMode", { mode: "editor" }))
+            .resolves.toEqual({ accepted: true });
+        hasText = true;
+        await expect(manager.dispatchDocsEvent("setEditorMode", { mode: "annotation" }))
+            .resolves.toEqual({ accepted: true });
+        expect(setInputMode.mock.calls.map(args => args[0])).toEqual(["annotation", "edit", "annotation"]);
+        expect(onPageChange).not.toHaveBeenCalled();
+    });
+
     it("reuses the existing DocsViewer controls in dispatchDocsEvent", async () => {
         const restore = registerAppKind("DocsViewer");
         const manager = createManager();

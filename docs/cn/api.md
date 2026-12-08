@@ -324,6 +324,11 @@ await manager.dispatchDocsEvent("setEditorMode", { mode: "editor" })
 并使用当前白板教具。该命令的结果通过 Promise 返回，页码和缩放继续通过
 `unifiedPageStateChange` 观察。
 
+内置 Quill 1.0.2 还要求正文非空（`editor.getText().trim()` 非空）。空正文禁用批注
+按钮，切入 annotation 时沿用现有 `commandFailed` 拒绝结果。本端或远端删空正文，
+当前客户端实例自动回到编辑；重新输入只恢复按钮，不自动切回批注。返回 `editor`
+不要求正文非空。自动输入模式变化不会通过 `unifiedPageStateChange` 发送页码/缩放事件。
+
 省略 `target` 时使用房间共享焦点，同一房间打开多个 Quill 窗口时可传入具体 appId
 以固定目标。宿主注册的 Quill 也可使用此命令，前提是实例提供输入模式切换。
 缺少该能力的旧版实例返回 `eventNotSupported`。
