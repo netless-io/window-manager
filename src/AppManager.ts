@@ -336,6 +336,7 @@ export class AppManager {
 
     /** Activity changes never erase the latest focus intent. */
     public refreshLazyActivity(): void {
+        this.windowManger.refreshApplianceRenderIntents?.();
         this.activityRevision = (this.activityRevision ?? 0) + 1;
         for (const proxy of this.appProxies?.values() ?? []) {
             void proxy.emitAppActivityEvent?.();
@@ -654,6 +655,7 @@ export class AppManager {
             [appId, this.store.focus].filter((id): id is string => Boolean(id))
         );
         while (this.runtimeCacheSize() >= this.maxCachedApps) {
+            if (this.store.focus) exclude.add(this.store.focus);
             const candidate = this.pickRuntimeEvictionCandidate(exclude);
             if (!candidate) {
                 // Only no-teardown/pinned runtimes remain: they cannot be
@@ -676,6 +678,7 @@ export class AppManager {
             [appId, this.store.focus].filter((id): id is string => Boolean(id))
         );
         while (this.runtimeCacheSize() > this.maxCachedApps) {
+            if (this.store.focus) exclude.add(this.store.focus);
             const candidate = this.pickRuntimeEvictionCandidate(exclude);
             if (!candidate) break;
             if (candidate === this.activeLazyAppId) break;
@@ -711,6 +714,21 @@ export class AppManager {
                 try {
                     // Slide already freezes on blur. Keep its setup scope,
                     // DOM and listeners until the proxy is actually destroyed.
+                    const appliance = this.windowManger._appliancePlugin;
+                    if (appliance?.forceTeardown) {
+                        const released = await appliance.forceTeardown(appId);
+                        // A room mode change can supersede the async renderer release.
+                        if (!this.lazySetupEnabled || this.appProxies.get(appId) !== appProxy || this.runtimeCache.get(appId) !== entry) {
+                            this.windowManger.refreshApplianceRenderIntents?.();
+                            return;
+                        }
+                        if (this.store.focus === appId) {
+                            entry.state = "ready";
+                            this.windowManger.refreshApplianceRenderIntents?.();
+                            return;
+                        }
+                        if (!released) throw new Error(`Appliance renderer teardown incomplete: ${appId}`);
+                    }
                     if (!this.retainsRuntimeAfterEviction(appId)) {
                         await appProxy?.teardown();
                     }
@@ -901,6 +919,16 @@ export class AppManager {
                     entry.state = "tearing-down";
                     const appProxy = this.appProxies.get(id);
                     try {
+                        const appliance = this.windowManger._appliancePlugin;
+                        if (appliance?.forceTeardown) {
+                            const released = await appliance.forceTeardown(id);
+                            if (!this.lazySetupEnabled || revision !== this.minimizedRevision || !this.attributes.minimized || this.appProxies.get(id) !== appProxy) {
+                                if (this.runtimeCache.get(id) === entry) entry.state = "ready";
+                                this.windowManger.refreshApplianceRenderIntents?.();
+                                return;
+                            }
+                            if (!released) throw new Error(`Appliance renderer teardown incomplete: ${id}`);
+                        }
                         if (!this.retainsRuntimeAfterEviction(id)) {
                             await appProxy?.teardown();
                         }
@@ -1564,6 +1592,7 @@ export class AppManager {
                 if (previous && !localFeedback)
                     void this.appProxies.get(previous)?.emitAppFocusEvent(false);
             }
+            this.windowManger.refreshApplianceRenderIntents?.();
             callbacks.emit("focusedChange", focused);
             internalEmitter.emit("focusedChange", { focused, prev: previous });
             this._prevFocused = focused;
@@ -1928,14 +1957,21 @@ export class AppManager {
             // Descriptor reconciliation can revisit the unchanged focus while
             // another client is closing Apps. Do not enqueue an obsolete Room
             // scene again; it may arrive after this App's scene was deleted.
-            if (
-                this.windowManger.canOperate &&
-                (publishZIndex || this.activeLazyAppId !== focused)
-            )
+            if (this.windowManger.canOperate && (publishZIndex || this.activeLazyAppId !== focused))
                 appProxy.setScenePath?.();
         }
         if (!valid()) return false;
+        const appliance = this.windowManger._appliancePlugin;
+        if (!setupFailed && appProxy.view?.divElement && appliance?.reSetup) {
+            const ready = await appliance.reSetup(focused);
+            if (!valid()) return false;
+            if (!ready)
+                this.Logger?.warn(
+                    `[WindowManager] Appliance View restore incomplete, appId: ${focused}`
+                );
+        }
         this.commitLazyBoxFocus(focused, appProxy, publishZIndex);
+        this.windowManger.refreshApplianceRenderIntents?.();
         if (!setupFailed) this.touchRuntime(focused);
         this.settlePendingFocusCommit(focused, this.store.focus === focused, generation);
         if (setupFailed) return true;

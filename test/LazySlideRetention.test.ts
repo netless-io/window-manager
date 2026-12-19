@@ -53,6 +53,67 @@ const focus = async (manager: any, id: string) => {
 };
 
 describe("lazy Slide runtime retention", () => {
+    it("releases Appliance renderer on a logically evicted Slide and restores it on cache miss", async () => {
+        const manager = createManager();
+        const first = Object.assign(createProxy(), { view: { divElement: {} } });
+        const other = Object.assign(createProxy(), { view: { divElement: {} } });
+        const calls: string[] = [];
+        manager.windowManger._appliancePlugin = {
+            forceTeardown: vi.fn(async (id: string) => { calls.push(`pause:${id}`); return true; }),
+            reSetup: vi.fn(async (id: string) => { calls.push(`restore:${id}`); return true; }),
+        };
+        manager.appProxies = new Map([["first", first], ["other", other]]);
+        await focus(manager, "first");
+        await focus(manager, "other");
+        expect(first.teardown).not.toHaveBeenCalled();
+        expect(calls).toContain("pause:first");
+        await focus(manager, "first");
+        expect(first.ensureSetup).toHaveBeenCalledTimes(1);
+        expect(calls.filter(call => call === "restore:first")).toHaveLength(2);
+    });
+
+    it("waits for Appliance release before tearing down a regular App", async () => {
+        const manager = createManager();
+        const app = createProxy("Presentation");
+        manager.appProxies.set("app", app);
+        await focus(manager, "app");
+        manager.activeLazyAppId = undefined;
+        manager.store.focus = undefined;
+        let finish!: (ok: boolean) => void;
+        const began = new Promise<void>(resolve => {
+            manager.windowManger._appliancePlugin = {
+                forceTeardown: vi.fn(() => new Promise<boolean>(done => { finish = done; resolve(); })),
+            };
+        });
+        const release = manager.teardownRuntime("app");
+        await began;
+        expect(app.teardown).not.toHaveBeenCalled();
+        finish(true);
+        await release;
+        expect(app.teardown).toHaveBeenCalledTimes(1);
+    });
+
+    it("does not tear down an App after lazy mode is disabled during Appliance release", async () => {
+        const manager = createManager();
+        const app = createProxy("Presentation");
+        manager.appProxies.set("app", app);
+        await focus(manager, "app");
+        manager.activeLazyAppId = undefined;
+        manager.store.focus = undefined;
+        let finish!: (ok: boolean) => void;
+        const began = new Promise<void>(resolve => {
+            manager.windowManger._appliancePlugin = {
+                forceTeardown: vi.fn(() => new Promise<boolean>(done => { finish = done; resolve(); })),
+            };
+        });
+        const release = manager.teardownRuntime("app");
+        await began;
+        manager.windowManger.lazySetupInMaximizedMode = false;
+        finish(true);
+        await release;
+        expect(app.teardown).not.toHaveBeenCalled();
+    });
+
     it("sets up six Slides only once across repeated switches with cache=5", async () => {
         const manager = createManager(5);
         const slides = Array.from({ length: 6 }, () => createProxy());

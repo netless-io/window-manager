@@ -1,3 +1,7 @@
+import {
+    computeApplianceRenderIntents,
+    type ApplianceRenderIntent,
+} from "./applianceRenderIntents";
 import { reportInitialization } from "./Utils/initialization";
 import pRetry from "p-retry";
 import { applyDynamicMountParams } from "./Utils/dynamicConfig";
@@ -379,6 +383,22 @@ export class WindowManager
     private _cursorUIDs: string[] = [];
     private _cursorUIDsStyleDOM?: HTMLStyleElement;
     public _appliancePlugin?: any;
+
+    /** The local render policy is also read synchronously before Appliance mounts Views. */
+    public getApplianceRenderIntents(): ApplianceRenderIntent[] {
+        const attrs = this.attributes;
+        return computeApplianceRenderIntents(
+            this.forceMaximized,
+            Boolean(attrs?.maximized),
+            Boolean(attrs?.minimized),
+            attrs?.focus,
+            Object.keys(attrs?.apps || {})
+        );
+    }
+
+    public refreshApplianceRenderIntents(): void {
+        this._appliancePlugin?.setRenderIntents?.(this.getApplianceRenderIntents());
+    }
 
     public builtinAppOptions?: BuiltinAppOptions;
 
@@ -1405,6 +1425,7 @@ export class WindowManager
             this._forceMaximized = true;
             this.boxManager?.setForceMaximized(true);
             this.setMaximized(true);
+            this.refreshApplianceRenderIntents();
             return;
         }
         this.safeSetAttributes({ forceMaximized: undefined });
@@ -1467,6 +1488,7 @@ export class WindowManager
             this.appManager?.clearLazyBookkeeping();
             void this.appManager?.setupAllApps();
         }
+        this.refreshApplianceRenderIntents();
     }
 
     public setMinimized(minimized: boolean): void {
