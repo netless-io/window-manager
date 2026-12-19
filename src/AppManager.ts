@@ -386,6 +386,7 @@ export class AppManager {
         }
         this.desiredLazyFocus = intent;
         this.pendingLazyFocusAppId = intent.focused;
+        this.windowManger.refreshApplianceRenderIntents?.();
         this.reserveLazyZIndex(intent.focused);
         if (
             previous?.focused &&
@@ -718,7 +719,11 @@ export class AppManager {
                     if (appliance?.forceTeardown) {
                         const released = await appliance.forceTeardown(appId);
                         // A room mode change can supersede the async renderer release.
-                        if (!this.lazySetupEnabled || this.appProxies.get(appId) !== appProxy || this.runtimeCache.get(appId) !== entry) {
+                        if (
+                            !this.lazySetupEnabled ||
+                            this.appProxies.get(appId) !== appProxy ||
+                            this.runtimeCache.get(appId) !== entry
+                        ) {
                             this.windowManger.refreshApplianceRenderIntents?.();
                             return;
                         }
@@ -727,7 +732,8 @@ export class AppManager {
                             this.windowManger.refreshApplianceRenderIntents?.();
                             return;
                         }
-                        if (!released) throw new Error(`Appliance renderer teardown incomplete: ${appId}`);
+                        if (!released)
+                            throw new Error(`Appliance renderer teardown incomplete: ${appId}`);
                     }
                     if (!this.retainsRuntimeAfterEviction(appId)) {
                         await appProxy?.teardown();
@@ -922,12 +928,18 @@ export class AppManager {
                         const appliance = this.windowManger._appliancePlugin;
                         if (appliance?.forceTeardown) {
                             const released = await appliance.forceTeardown(id);
-                            if (!this.lazySetupEnabled || revision !== this.minimizedRevision || !this.attributes.minimized || this.appProxies.get(id) !== appProxy) {
+                            if (
+                                !this.lazySetupEnabled ||
+                                revision !== this.minimizedRevision ||
+                                !this.attributes.minimized ||
+                                this.appProxies.get(id) !== appProxy
+                            ) {
                                 if (this.runtimeCache.get(id) === entry) entry.state = "ready";
                                 this.windowManger.refreshApplianceRenderIntents?.();
                                 return;
                             }
-                            if (!released) throw new Error(`Appliance renderer teardown incomplete: ${id}`);
+                            if (!released)
+                                throw new Error(`Appliance renderer teardown incomplete: ${id}`);
                         }
                         if (!this.retainsRuntimeAfterEviction(id)) {
                             await appProxy?.teardown();
@@ -1211,6 +1223,29 @@ export class AppManager {
         this.mainViewProxy.polling = b;
     }
 
+    /** A lazy focus can be pending before the shared focus attribute changes. */
+    public get pendingApplianceFocusViewId(): string | undefined {
+        if (!this.lazySetupEnabled || this.attributes.minimized) return undefined;
+        return (
+            this.pendingLazyFocusAppId ??
+            this.preparingLazyFocusAppId ??
+            this.pendingFocusCommit?.appId
+        );
+    }
+
+    public get committedApplianceFocusViewId(): string | undefined {
+        return this.activeLazyAppId;
+    }
+
+    private pendingMainApplianceRestore?: Promise<boolean>;
+
+    public get isApplianceFocusPending(): boolean {
+        const pending = this.pendingApplianceFocusViewId;
+        return Boolean(
+            this.pendingMainApplianceRestore || (pending && pending !== this.activeLazyAppId)
+        );
+    }
+
     public get focusApp() {
         if (this.store.focus) {
             return this.appProxies.get(this.store.focus);
@@ -1403,6 +1438,7 @@ export class AppManager {
             }
             return;
         }
+        this.windowManger.beginApplianceWindowIntent?.(payload.appId);
         this.windowManger.safeSetAttributes({ focus: payload.appId });
         callbacks.emit("onBoxFocus", { appId: payload.appId });
         if (this.pendingLazyFocusAppId === payload.appId) {
@@ -1568,7 +1604,12 @@ export class AppManager {
         if (this.failedSetupFocusAppId && this.failedSetupFocusAppId !== focused)
             this.failedSetupFocusAppId = undefined;
         const pending = this.pendingFocusCommit;
-        if (pending && pending.appId !== focused && !localFeedback && this._prevFocused !== focused) {
+        if (
+            pending &&
+            pending.appId !== focused &&
+            !localFeedback &&
+            this._prevFocused !== focused
+        ) {
             // The authoritative Attribute moved elsewhere (for example a
             // remote teacher superseded this local focusApp request). End the
             // waiter immediately instead of holding Native callers until the
@@ -1806,6 +1847,7 @@ export class AppManager {
             if (valid()) {
                 this.pendingLazyFocusAppId = undefined;
                 this.pendingLazyBlurredAppId = undefined;
+                this.windowManger.refreshApplianceRenderIntents?.();
                 if (
                     failed &&
                     focused &&
@@ -2007,6 +2049,7 @@ export class AppManager {
         this.activeLazyAppId = focused;
         if (this.pendingLazyZIndex?.appId === focused) this.pendingLazyZIndex = undefined;
         if (this.preparingLazyFocusAppId === focused) this.preparingLazyFocusAppId = undefined;
+        this.windowManger.refreshApplianceRenderIntents?.();
     }
 
     private restoreFocusAfterLazySetupFailure(
@@ -2117,6 +2160,7 @@ export class AppManager {
             const timer = setTimeout(() => {
                 if (this.pendingFocusCommit === request) {
                     this.pendingFocusCommit = undefined;
+                    this.windowManger.refreshApplianceRenderIntents?.();
                     this.Logger?.warn(
                         `[WindowManager] focus commit timeout, appId: ${appId}, generation: ${request.generation}`
                     );
@@ -2161,6 +2205,7 @@ export class AppManager {
         pending.resolve(
             committed && (pending.deadline === undefined || Date.now() < pending.deadline)
         );
+        this.windowManger.refreshApplianceRenderIntents?.();
     }
 
     public attributesUpdateCallback = debounce(
@@ -2296,6 +2341,25 @@ export class AppManager {
 
     private onMinimized = (minimized: boolean | undefined) => {
         this.minimizedRevision = (this.minimizedRevision ?? 0) + 1;
+        const restoreRevision = this.minimizedRevision;
+        this.pendingMainApplianceRestore = undefined;
+        const appliance = this.windowManger._appliancePlugin;
+        if (minimized === true && this.windowManger.forceMaximized && appliance?.reSetup) {
+            // Establish the main View intent before blurring/suspending the App.
+            this.windowManger.refreshApplianceRenderIntents?.();
+            const restored = Promise.resolve(appliance.reSetup("mainView"));
+            this.pendingMainApplianceRestore = restored;
+            const settled = () => {
+                if (
+                    restoreRevision !== this.minimizedRevision ||
+                    this.pendingMainApplianceRestore !== restored
+                )
+                    return;
+                this.pendingMainApplianceRestore = undefined;
+                this.windowManger.refreshApplianceRenderIntents?.();
+            };
+            void restored.then(settled, settled);
+        }
         if (!minimized && this.windowManger.forceMaximized && !this.attributes.maximized) {
             this.Logger?.warn(
                 "[WindowManager] ignored remote unminimize to normal while forceMaximized is enabled"

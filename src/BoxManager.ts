@@ -75,6 +75,7 @@ export type BoxManagerContext = {
     requestAppClose?: (appId: string) => void;
     isLazySetup?: () => boolean;
     isForceMaximized?: () => boolean;
+    shouldBlockApplianceContentInput?: (target: EventTarget | null) => boolean;
 };
 
 export const createBoxManager = (
@@ -108,6 +109,8 @@ export const createBoxManager = (
             cleanFocus: () => manager.appManager?.requestMainViewFocus(),
             setAppFocus: (appId: string) => manager.appManager?.store.setAppFocus(appId, true),
             requestAppFocus: (appId: string) => manager.appManager?.requestFocusFromTeleBox(appId),
+            shouldBlockApplianceContentInput: target =>
+                manager.shouldBlockApplianceContentInput(target),
             requestAppClose: (appId: string) => {
                 void manager.closeApp(appId).catch(error => {
                     manager.Logger?.error(
@@ -125,10 +128,29 @@ export const createBoxManager = (
     );
 };
 
+/** Install before TeleBox registers its own window capture focus handlers. */
+export function installApplianceContentInputBarrier(
+    host: Window,
+    shouldBlock: (target: EventTarget | null) => boolean
+): () => void {
+    const types = ["pointerdown", "mousedown", "touchstart", "click"];
+    const onInput = (event: Event) => {
+        if (!shouldBlock(event.target)) return;
+        event.preventDefault();
+        event.stopImmediatePropagation();
+    };
+    for (const type of types)
+        host.addEventListener(type, onInput, { capture: true, passive: false });
+    return () => {
+        for (const type of types) host.removeEventListener(type, onInput, true);
+    };
+}
+
 export class BoxManager {
     static readonly kind = "BoxManager";
     public teleBoxManager: TeleBoxManager;
     private programmaticFocusDepth = 0;
+    private releaseContentInputBarrier?: () => void;
 
     constructor(
         private context: BoxManagerContext,
@@ -367,6 +389,11 @@ export class BoxManager {
         createTeleBoxManagerConfig?: CreateTeleBoxManagerConfig
     ): TeleBoxManager {
         const root = WindowManager.wrapper ? WindowManager.wrapper : document.body;
+        this.releaseContentInputBarrier?.();
+        this.releaseContentInputBarrier = installApplianceContentInputBarrier(
+            root.ownerDocument.defaultView || window,
+            target => !!this.context.shouldBlockApplianceContentInput?.(target)
+        );
         const rect = root.getBoundingClientRect();
         const initManagerState: TeleBoxManagerConfig = {
             root: root,
@@ -607,6 +634,8 @@ export class BoxManager {
     }
 
     public destroy() {
+        this.releaseContentInputBarrier?.();
+        this.releaseContentInputBarrier = undefined;
         this.teleBoxManager.destroy();
     }
 }

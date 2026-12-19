@@ -383,21 +383,133 @@ export class WindowManager
     private _cursorUIDs: string[] = [];
     private _cursorUIDsStyleDOM?: HTMLStyleElement;
     public _appliancePlugin?: any;
+    private pendingApplianceWindowIntent?: { viewId: string; timer: ReturnType<typeof setTimeout> };
+
+    /** Local Box requests precede the optimistic Room attribute notification. */
+    public beginApplianceWindowIntent(viewId: string): void {
+        if (!this.forceMaximized || !this._appliancePlugin?.isViewRenderTransitioning) return;
+        const attrs = this.attributes;
+        const actual = attrs?.minimized ? "mainView" : attrs?.focus || "mainView";
+        if (!this.pendingApplianceWindowIntent && actual === viewId) return;
+        if (this.pendingApplianceWindowIntent?.viewId === viewId) return;
+        this.clearApplianceWindowIntent();
+        const intent = {
+            viewId,
+            timer: setTimeout(() => {
+                if (this.pendingApplianceWindowIntent !== intent) return;
+                this.clearApplianceWindowIntent();
+                this.refreshApplianceRenderIntents();
+            }, 10000),
+        };
+        this.pendingApplianceWindowIntent = intent;
+        this.refreshApplianceRenderIntents();
+    }
+
+    private clearApplianceWindowIntent(): void {
+        if (!this.pendingApplianceWindowIntent) return;
+        clearTimeout(this.pendingApplianceWindowIntent.timer);
+        this.pendingApplianceWindowIntent = undefined;
+    }
+
+    private reconcileApplianceWindowIntent(): void {
+        const intent = this.pendingApplianceWindowIntent;
+        if (!intent) return;
+        const attrs = this.attributes;
+        const actual = attrs?.minimized ? "mainView" : attrs?.focus || "mainView";
+        if (
+            !this.forceMaximized ||
+            actual === intent.viewId ||
+            (intent.viewId !== "mainView" && !attrs?.apps?.[intent.viewId])
+        )
+            this.clearApplianceWindowIntent();
+    }
 
     /** The local render policy is also read synchronously before Appliance mounts Views. */
     public getApplianceRenderIntents(): ApplianceRenderIntent[] {
         const attrs = this.attributes;
-        return computeApplianceRenderIntents(
+        const local = this.pendingApplianceWindowIntent?.viewId;
+        const pending = this.appManager?.pendingApplianceFocusViewId;
+        const intents = computeApplianceRenderIntents(
             this.forceMaximized,
-            Boolean(attrs?.maximized),
-            Boolean(attrs?.minimized),
-            attrs?.focus,
+            Boolean(local && local !== "mainView") || Boolean(attrs?.maximized),
+            local ? local === "mainView" : Boolean(attrs?.minimized),
+            local ?? pending ?? attrs?.focus,
             Object.keys(attrs?.apps || {})
         );
+        // While a lazy App is preparing, the old Box is still visible. Retain
+        // it until the focus commit; otherwise its annotations disappear early.
+        // A genuinely torn-down target must first finish App setup and mount
+        // its SDK View, so do not trigger renderer setup against its old DOM.
+        if (this.forceMaximized && attrs?.maximized && !attrs.minimized && pending) {
+            const committed = this.appManager?.committedApplianceFocusViewId;
+            if (committed && committed !== pending) {
+                const old = intents.find(intent => intent.viewId === committed);
+                if (old) old.visible = true;
+            }
+            const app = this.queryOne(pending);
+            const target = intents.find(intent => intent.viewId === pending);
+            if (target && (!app?.isSetup || !app.view?.divElement?.isConnected))
+                target.visible = false;
+        }
+        return intents;
     }
 
     public refreshApplianceRenderIntents(): void {
+        this.reconcileApplianceWindowIntent();
         this._appliancePlugin?.setRenderIntents?.(this.getApplianceRenderIntents());
+    }
+
+    /** Target of local toolbar commands in single-visible-View mode. */
+    public getApplianceInteractionViewId(): string | undefined {
+        const attrs = this.attributes;
+        if (!this.forceMaximized || (!attrs?.maximized && !attrs?.minimized)) return undefined;
+        if (this.pendingApplianceWindowIntent) return this.pendingApplianceWindowIntent.viewId;
+        if (attrs.minimized) return "mainView";
+        return this.appManager?.pendingApplianceFocusViewId ?? attrs.focus ?? "mainView";
+    }
+
+    /** The previously visible View must also reject edits during a focus hand-off. */
+    public isApplianceInteractionBlocked(): boolean {
+        if (!this.forceMaximized) return false;
+        if (this.pendingApplianceWindowIntent) return true;
+        const attrs = this.attributes;
+        const actual = this.appManager?.boxManager?.boxState;
+        const expected = attrs?.minimized ? "minimized" : attrs?.maximized ? "maximized" : "normal";
+        const target = this.getApplianceInteractionViewId();
+        const actualFocus = this.appManager?.boxManager?.getFocusBox?.()?.id;
+        return Boolean(
+            (actual && actual !== expected) ||
+                (target && target !== "mainView" && actualFocus && actualFocus !== target) ||
+                this.appManager?.isApplianceFocusPending ||
+                (target && this._appliancePlugin?.isViewRenderTransitioning?.(target))
+        );
+    }
+
+    /** Block interactions inside annotation Views only, not collector/titlebar navigation. */
+    public shouldBlockApplianceContentInput(target: EventTarget | null): boolean {
+        if (
+            !target ||
+            !this._appliancePlugin?.isViewRenderTransitioning ||
+            !this.isApplianceInteractionBlocked()
+        )
+            return false;
+        if (!(target instanceof Node)) return false;
+        const element = target instanceof Element ? target : target.parentElement;
+        return Boolean(
+            this.mainView?.divElement?.contains(target) ||
+                this.queryAll().some(app => app.view?.divElement?.contains(target)) ||
+                (WindowManager.wrapper?.contains(target) &&
+                    element?.closest(".telebox-content, .netless-whiteboard"))
+        );
+    }
+
+    private canOperateApplianceView(): boolean {
+        // This is only a transition barrier. Preserve the original SDK
+        // permission semantics (for example copying from a read-only View).
+        return (
+            !this._appliancePlugin?.isViewRenderTransitioning ||
+            !this.isApplianceInteractionBlocked()
+        );
     }
 
     public builtinAppOptions?: BuiltinAppOptions;
@@ -1499,6 +1611,7 @@ export class WindowManager
             );
             return;
         }
+        if (minimized) this.beginApplianceWindowIntent("mainView");
         this.boxManager?.setMinimized(minimized, false);
     }
 
@@ -2814,6 +2927,7 @@ export class WindowManager
         if (this.lazySetupInMaximizedMode) {
             return this.appManager?.requestFocusAndWait(appId) ?? Promise.resolve(false);
         }
+        this.beginApplianceWindowIntent(appId);
         this.boxManager?.focusBox({ appId }, false);
         // 1.0 版本这里会有正式的 api
         (this.boxManager?.teleBoxManager as any).makeBoxTop(box, false);
@@ -2887,6 +3001,7 @@ export class WindowManager
     }
 
     public override destroy(): void {
+        this.clearApplianceWindowIntent();
         this._destroy();
     }
 
@@ -2992,20 +3107,24 @@ export class WindowManager
     }
 
     public delete(): void {
+        if (!this.canOperateApplianceView()) return;
         this.focusedView?.delete();
         this.Logger &&
             this.Logger.info(`[WindowManager]: delete ${this.focusedView?.focusScenePath}`);
     }
 
     public copy(): void {
+        if (!this.canOperateApplianceView()) return;
         this.focusedView?.copy();
     }
 
     public paste(): void {
+        if (!this.canOperateApplianceView()) return;
         this.focusedView?.paste();
     }
 
     public duplicate(): void {
+        if (!this.canOperateApplianceView()) return;
         this.focusedView?.duplicate();
     }
 
