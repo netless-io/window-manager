@@ -2069,3 +2069,49 @@ it("keeps a queued setup through completion of a minimized teardown batch", asyn
     await first;
     expect(app.ensureSetup).toHaveBeenCalledOnce();
 });
+
+it.each([false, true])("preserves a setup queued before minimized cleanup (release failure=%s)", async fail => {
+    const f = fixture(true);
+    const app = f.app("C");
+    Object.assign(app, {kind: "Presentation", isSetup: true});
+    f.manager.runtimeCache.set("C", {state: "ready", lastUsed: 1});
+    f.attributes.minimized = true;
+    app.teardown.mockImplementation(async () => {
+        app.isSetup = false;
+        if (fail) throw new Error("partial teardown failure");
+    });
+    app.ensureSetup.mockImplementationOnce(async () => { throw new Error("first setup failure"); });
+    const first = f.manager.enqueueAppSetup("C");
+    expect(f.manager.setupTaskQueue.size).toBe(1);
+    await f.manager.teardownAllRuntimeCaches();
+    expect(f.manager.settingUpApps.get("C")).toBe(first);
+    const second = f.manager.enqueueAppSetup("C");
+    expect(second).toBe(first);
+    expect(f.manager.setupTaskQueue.size).toBe(1);
+    f.attributes.minimized = false;
+    f.manager.setupTaskQueue.resume();
+    const results = await Promise.allSettled([first, second]);
+    expect(results.map(result => result.status)).toEqual(["rejected", "rejected"]);
+    expect(app.ensureSetup).toHaveBeenCalledOnce();
+    expect(f.manager.settingUpApps.size).toBe(0);
+});
+
+it("clears an already-ready setup and preserves an immediate replacement after cancellation", async () => {
+    const f = fixture(true);
+    const app = f.app("C");
+    app.isSetup = true;
+    await f.manager.enqueueAppSetup("C");
+    expect(f.manager.settingUpApps.size).toBe(0);
+    f.attributes.minimized = true;
+    const first = f.manager.enqueueAppSetup("C");
+    f.manager.cancelQueuedSetup("C");
+    const second = f.manager.enqueueAppSetup("C");
+    expect(second).not.toBe(first);
+    await first.catch(() => undefined);
+    expect(f.manager.settingUpApps.get("C")).toBe(second);
+    f.attributes.minimized = false;
+    f.manager.setupTaskQueue.resume();
+    await second;
+    expect(app.ensureSetup).not.toHaveBeenCalled();
+    expect(f.manager.settingUpApps.size).toBe(0);
+});

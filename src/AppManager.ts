@@ -569,19 +569,21 @@ export class AppManager {
                     }
                     throw error;
                 } finally {
-                    if (this.appProxies.get(appId) === appProxy) {
-                        this.settingUpApps.delete(appId);
-                    }
                     if (this.setupStartedAt?.get(appId) === startedAt) {
                         this.setupStartedAt?.delete(appId);
                     }
-                    this.lazyScheduler?.wake();
                 }
             },
             () => !this.lazySetupEnabled || this.canRunLazyTarget(appId)
         );
         this.settingUpApps.set(appId, promise);
-        promise.catch(() => undefined);
+        const clear = () => {
+            if (this.settingUpApps.get(appId) === promise) this.settingUpApps.delete(appId);
+            this.lazyScheduler?.wake();
+        };
+        // A queued setup owns its entry until it settles or is canceled,
+        // including early returns for a missing or already-ready proxy.
+        void promise.then(clear, clear);
         return promise;
     }
 
@@ -763,7 +765,6 @@ export class AppManager {
             );
             return;
         }
-        const setup = this.settingUpApps.get(appId);
         entry.state = "tearing-down";
         const cleanup = this.setupTaskQueue.push(
             `teardown:${appId}`,
@@ -830,7 +831,6 @@ export class AppManager {
                         failed.state = "pinned";
                         failed.applianceReleaseIncomplete = applianceReleaseIncomplete;
                         failed.lastUsed = this.nextLru();
-                        if (this.settingUpApps.get(appId) === setup) this.settingUpApps.delete(appId);
                     }
                     return;
                 }
@@ -838,7 +838,6 @@ export class AppManager {
                 // later setup request must retain its own bookkeeping.
                 if (this.runtimeCache.get(appId) === entry && this.appProxies.get(appId) === appProxy) {
                     this.runtimeCache.delete(appId);
-                    if (this.settingUpApps.get(appId) === setup) this.settingUpApps.delete(appId);
                 }
             }
         );
@@ -1008,7 +1007,6 @@ export class AppManager {
                     ) {
                         continue;
                     }
-                    const setup = this.settingUpApps.get(id);
                     entry.state = "tearing-down";
                     const appProxy = this.appProxies.get(id);
                     let applianceReleaseIncomplete = false;
@@ -1054,13 +1052,11 @@ export class AppManager {
                             failed.state = "pinned";
                             failed.applianceReleaseIncomplete = applianceReleaseIncomplete;
                             failed.lastUsed = this.nextLru();
-                            if (this.settingUpApps.get(id) === setup) this.settingUpApps.delete(id);
                         }
                         continue;
                     }
                     if (this.runtimeCache.get(id) === entry && this.appProxies.get(id) === appProxy) {
                         this.runtimeCache.delete(id);
-                        if (this.settingUpApps.get(id) === setup) this.settingUpApps.delete(id);
                     }
                     if (!isBatchCurrent()) return;
                 }
@@ -1853,7 +1849,8 @@ export class AppManager {
      * otherwise the app could never be enqueued again.
      */
     private cancelQueuedSetup(appId: string): void {
-        if (this.setupTaskQueue?.cancel(`setup:${appId}`)) {
+        const setup = this.settingUpApps.get(appId);
+        if (this.setupTaskQueue?.cancel(`setup:${appId}`) && this.settingUpApps.get(appId) === setup) {
             this.settingUpApps.delete(appId);
         }
     }
