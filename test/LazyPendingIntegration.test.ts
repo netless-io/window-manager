@@ -1984,3 +1984,88 @@ it("stops an obsolete eviction when the cached candidate becomes the latest focu
     expect(b.ensureSetup).not.toHaveBeenCalled();
     expect(f.manager.pendingApplianceFocusViewId).toBeUndefined();
 });
+
+it.each([false, true])("preserves replacement setup when an old single teardown fails=%s", async fail => {
+    const f = fixture(true);
+    const old = f.app("C");
+    Object.assign(old, {kind: "Presentation", isSetup: true});
+    f.manager.runtimeCache.set("C", {state: "ready", lastUsed: 1});
+    const release = deferred();
+    old.teardown.mockImplementation(async () => {
+        await release.promise;
+        if (fail) throw new Error("old teardown failed");
+    });
+    const disposing = f.manager.teardownRuntime("C");
+    await flush();
+    expect(old.teardown).toHaveBeenCalledOnce();
+    old.isDestroyed = true;
+    f.manager.notifyAppDestroyed("C");
+    const setup = deferred();
+    const replacement = f.app("C", setup.promise);
+    replacement.ensureSetup.mockImplementationOnce(async () => {
+        await setup.promise;
+        throw new Error("replacement setup failed");
+    });
+    const first = f.manager.enqueueAppSetup("C");
+    const result = first.catch((error: Error) => error.message);
+    release.resolve();
+    await disposing;
+    await flush();
+    expect(f.manager.settingUpApps.get("C")).toBe(first);
+    expect(f.manager.runtimeCache.get("C")?.state).toBe("setting-up");
+    const joined = f.manager.enqueueAppSetup("C");
+    expect(joined).toBe(first);
+    expect(f.manager.setupTaskQueue.size).toBe(0);
+    setup.resolve();
+    expect(await result).toBe("replacement setup failed");
+    await f.manager.setupTaskQueue.whenIdle();
+    expect(replacement.ensureSetup).toHaveBeenCalledOnce();
+    expect(f.manager.settingUpApps.size).toBe(0);
+});
+
+it("keeps a newer setup promise for the same proxy while a single teardown finishes", async () => {
+    const f = fixture(true);
+    const app = f.app("C");
+    Object.assign(app, {kind: "Presentation", isSetup: true});
+    f.manager.runtimeCache.set("C", {state: "ready", lastUsed: 1});
+    const release = deferred();
+    app.teardown.mockImplementation(async () => {
+        await release.promise;
+        app.isSetup = false;
+    });
+    const disposing = f.manager.teardownRuntime("C");
+    await flush();
+    const setup = deferred();
+    app.ensureSetup.mockImplementation(async () => { await setup.promise; app.isSetup = true; });
+    const first = f.manager.enqueueAppSetup("C");
+    release.resolve();
+    await disposing;
+    await flush();
+    expect(f.manager.enqueueAppSetup("C")).toBe(first);
+    setup.resolve();
+    await first;
+    expect(app.ensureSetup).toHaveBeenCalledOnce();
+    expect(f.manager.runtimeCache.get("C")?.state).toBe("ready");
+});
+
+it("keeps a queued setup through completion of a minimized teardown batch", async () => {
+    const f = fixture(true);
+    const app = f.app("C");
+    Object.assign(app, {kind: "Presentation", isSetup: true});
+    f.manager.runtimeCache.set("C", {state: "ready", lastUsed: 1});
+    f.attributes.minimized = true;
+    const release = deferred();
+    app.teardown.mockImplementation(async () => { await release.promise; app.isSetup = false; });
+    const batch = f.manager.teardownAllRuntimeCaches();
+    await flush();
+    expect(app.teardown).toHaveBeenCalledOnce();
+    const first = f.manager.enqueueAppSetup("C");
+    release.resolve();
+    await batch;
+    expect(f.manager.settingUpApps.get("C")).toBe(first);
+    expect(f.manager.enqueueAppSetup("C")).toBe(first);
+    f.attributes.minimized = false;
+    f.manager.setupTaskQueue.resume();
+    await first;
+    expect(app.ensureSetup).toHaveBeenCalledOnce();
+});

@@ -763,6 +763,7 @@ export class AppManager {
             );
             return;
         }
+        const setup = this.settingUpApps.get(appId);
         entry.state = "tearing-down";
         const cleanup = this.setupTaskQueue.push(
             `teardown:${appId}`,
@@ -825,16 +826,20 @@ export class AppManager {
                         `[WindowManager] runtime teardown failed for ${appId}, pinning cache slot: ${error}`
                     );
                     const failed = this.runtimeCache.get(appId);
-                    if (failed === entry) {
+                    if (failed === entry && this.appProxies.get(appId) === appProxy) {
                         failed.state = "pinned";
                         failed.applianceReleaseIncomplete = applianceReleaseIncomplete;
                         failed.lastUsed = this.nextLru();
+                        if (this.settingUpApps.get(appId) === setup) this.settingUpApps.delete(appId);
                     }
-                    this.settingUpApps.delete(appId);
                     return;
                 }
-                this.runtimeCache.delete(appId);
-                this.settingUpApps.delete(appId);
+                // App teardown is asynchronous too. A replacement proxy or a
+                // later setup request must retain its own bookkeeping.
+                if (this.runtimeCache.get(appId) === entry && this.appProxies.get(appId) === appProxy) {
+                    this.runtimeCache.delete(appId);
+                    if (this.settingUpApps.get(appId) === setup) this.settingUpApps.delete(appId);
+                }
             }
         );
         (this.runtimeCleanups ??= new Map()).set(appId, cleanup);
@@ -1003,6 +1008,7 @@ export class AppManager {
                     ) {
                         continue;
                     }
+                    const setup = this.settingUpApps.get(id);
                     entry.state = "tearing-down";
                     const appProxy = this.appProxies.get(id);
                     let applianceReleaseIncomplete = false;
@@ -1048,13 +1054,13 @@ export class AppManager {
                             failed.state = "pinned";
                             failed.applianceReleaseIncomplete = applianceReleaseIncomplete;
                             failed.lastUsed = this.nextLru();
-                            this.settingUpApps.delete(id);
+                            if (this.settingUpApps.get(id) === setup) this.settingUpApps.delete(id);
                         }
                         continue;
                     }
                     if (this.runtimeCache.get(id) === entry && this.appProxies.get(id) === appProxy) {
                         this.runtimeCache.delete(id);
-                        this.settingUpApps.delete(id);
+                        if (this.settingUpApps.get(id) === setup) this.settingUpApps.delete(id);
                     }
                     if (!isBatchCurrent()) return;
                 }
