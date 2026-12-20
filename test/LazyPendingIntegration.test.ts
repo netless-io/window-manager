@@ -1803,3 +1803,69 @@ it.each(["closed", "replaced", "unminimized"] as const)(
         }
     }
 );
+
+it("reconsiders the previous batch's returned entry after minimize, restore, then minimize", async () => {
+    const f = fixture(true);
+    const a = f.app("A");
+    const b = f.app("B");
+    Object.assign(a, {kind: "Presentation", isSetup: true});
+    Object.assign(b, {kind: "Presentation", isSetup: true});
+    f.manager.runtimeCache.set("A", {state: "ready", lastUsed: 1});
+    f.manager.runtimeCache.set("B", {state: "ready", lastUsed: 2});
+    f.manager.activeLazyAppId = "B";
+    f.attributes.focus = "B";
+    f.manager.boxManager.minimized = false;
+    f.manager.boxManager.setMinimized = vi.fn((value: boolean) => {
+        f.manager.boxManager.minimized = value;
+    });
+    f.manager.refreshLazyActivity = vi.fn();
+    let finish!: (ok: boolean) => void;
+    const release = vi.fn().mockImplementationOnce(() => new Promise<boolean>(r => { finish = r; }))
+        .mockResolvedValue(true);
+    f.manager.windowManger._appliancePlugin = {forceTeardown: release};
+
+    f.attributes.minimized = true;
+    f.manager.onMinimized(true);
+    await flush();
+    expect(f.manager.runtimeCache.get("A")?.state).toBe("tearing-down");
+    f.attributes.minimized = false;
+    f.manager.onMinimized(false);
+    f.attributes.minimized = true;
+    f.manager.onMinimized(true);
+    expect(release.mock.calls).toEqual([["A"]]);
+    finish(true);
+    await f.manager.minimizedCleanup;
+    await flush();
+    expect(release.mock.calls).toEqual([["A"], ["A"], ["B"]]);
+    expect(a.teardown).toHaveBeenCalledOnce();
+    expect(b.teardown).toHaveBeenCalledOnce();
+    expect(f.manager.runtimeCache.size).toBe(0);
+    expect(f.manager.activeLazyAppId).toBeUndefined();
+});
+
+it.each([undefined, "A"])(
+    "releases a setup completing after minimize with stored focus %s",
+    async storedFocus => {
+        const f = fixture(true);
+        const setup = deferred();
+        const a = f.app("A", setup.promise);
+        Object.assign(a, {kind: "Presentation"});
+        f.attributes.focus = storedFocus;
+        f.manager.boxManager.minimized = false;
+        f.manager.boxManager.setMinimized = vi.fn((value: boolean) => {
+            f.manager.boxManager.minimized = value;
+        });
+        f.manager.refreshLazyActivity = vi.fn();
+        f.manager.windowManger._appliancePlugin = {forceTeardown: vi.fn().mockResolvedValue(true)};
+        const pending = f.manager.enqueueAppSetup("A");
+        await flush();
+        expect(a.ensureSetup).toHaveBeenCalledOnce();
+        f.attributes.minimized = true;
+        f.manager.onMinimized(true);
+        setup.resolve();
+        await pending;
+        await f.manager.setupTaskQueue.whenIdle();
+        expect(a.teardown).toHaveBeenCalledOnce();
+        expect(f.manager.runtimeCache.size).toBe(0);
+    }
+);

@@ -771,7 +771,14 @@ export class AppManager {
                             this.windowManger.refreshApplianceRenderIntents?.();
                             return;
                         }
-                        if (this.store.focus === appId) {
+                        // A minimized window retains the saved App focus,
+                        // but mainView owns the visible runtime. Only protect
+                        // a focus hand-off while Apps are actually visible.
+                        if (
+                            !this.attributes.minimized &&
+                            (this.store.focus === appId ||
+                                this.windowManger.getApplianceInteractionViewId?.() === appId)
+                        ) {
                             entry.state = "ready";
                             this.windowManger.refreshApplianceRenderIntents?.();
                             return;
@@ -942,27 +949,25 @@ export class AppManager {
     /** Drop the minimized cache, retaining initialized Slide runtimes. */
     private teardownAllRuntimeCaches(): Promise<void> {
         const revision = this.minimizedRevision;
-        const ids = Array.from(this.runtimeCache.keys()).filter(id => {
-            return this.runtimeCache.get(id)?.state === "ready";
-        });
         return this.setupTaskQueue.push(
-            `teardown-all:${ids.length}`,
+            `teardown-all:${revision}`,
             () => -1,
             async () => {
                 // Lazy mode may have been disabled while this batch was
                 // queued (forceMaximized cleared): eager keeps runtimes
                 // alive, so the whole batch becomes a no-op (bookkeeping
                 // was already dropped by the transition).
-                if (
-                    !this.lazySetupEnabled ||
-                    !this.attributes.minimized ||
-                    revision !== this.minimizedRevision
-                )
-                    return;
                 const isBatchCurrent = () =>
                     this.lazySetupEnabled &&
                     this.attributes.minimized &&
                     revision === this.minimizedRevision;
+                if (!isBatchCurrent()) return;
+                // An earlier minimize batch can be awaiting release when
+                // this batch is enqueued. It may return entries to ready after
+                // invalidation. Capture candidates only after taking the queue.
+                const ids = Array.from(this.runtimeCache.keys()).filter(
+                    id => this.runtimeCache.get(id)?.state === "ready"
+                );
                 for (const id of ids) {
                     if (!isBatchCurrent()) return;
                     const entry = this.runtimeCache.get(id);
