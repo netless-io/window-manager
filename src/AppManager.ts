@@ -660,13 +660,13 @@ export class AppManager {
      * The currently visible app is never evicted here; the cache=1 hand-off
      * tears it down after the new app is ready (see `evictAfterFocusCommit`).
      */
-    private async evictBeforeSetup(appId: string): Promise<void> {
+    private async evictBeforeSetup(appId: string, isCurrent = () => true): Promise<void> {
         if (!this.lazySetupEnabled) return;
         const exclude = new Set<string>(
             [appId, this.store.focus].filter((id): id is string => Boolean(id))
         );
-        while (this.runtimeCacheSize() >= this.maxCachedApps) {
-            if (this.store.focus) exclude.add(this.store.focus);
+        while (this.lazySetupEnabled && isCurrent() && this.runtimeCacheSize() >= this.maxCachedApps) {
+            this.excludeCurrentEvictionTargets(exclude);
             const candidate = this.pickRuntimeEvictionCandidate(exclude);
             if (!candidate) {
                 // Only no-teardown/pinned runtimes remain: they cannot be
@@ -678,21 +678,32 @@ export class AppManager {
                 break;
             }
             if (candidate === this.activeLazyAppId) break;
+            // Release can protect a newly selected App without removing it.
+            // Never retry the same candidate in this eviction pass.
+            exclude.add(candidate);
             await this.teardownRuntime(candidate);
         }
     }
 
+    private excludeCurrentEvictionTargets(exclude: Set<string>): void {
+        if (this.store.focus) exclude.add(this.store.focus);
+        const target = this.windowManger.getApplianceInteractionViewId?.() ??
+            this.pendingApplianceFocusViewId;
+        if (target) exclude.add(target);
+    }
+
     /** Evict LRU runtimes overflowing the cache once a new app became active. */
-    private async evictAfterFocusCommit(appId: string): Promise<void> {
+    private async evictAfterFocusCommit(appId: string, isCurrent = () => true): Promise<void> {
         if (!this.lazySetupEnabled) return;
         const exclude = new Set<string>(
             [appId, this.store.focus].filter((id): id is string => Boolean(id))
         );
-        while (this.runtimeCacheSize() > this.maxCachedApps) {
-            if (this.store.focus) exclude.add(this.store.focus);
+        while (this.lazySetupEnabled && isCurrent() && this.runtimeCacheSize() > this.maxCachedApps) {
+            this.excludeCurrentEvictionTargets(exclude);
             const candidate = this.pickRuntimeEvictionCandidate(exclude);
             if (!candidate) break;
             if (candidate === this.activeLazyAppId) break;
+            exclude.add(candidate);
             await this.teardownRuntime(candidate);
         }
     }
@@ -730,6 +741,14 @@ export class AppManager {
         }
     }
 
+    private isRuntimeFocusProtected(appId: string): boolean {
+        return !this.attributes.minimized && (
+            this.store.focus === appId ||
+            (this.windowManger.getApplianceInteractionViewId?.() ??
+                this.pendingApplianceFocusViewId) === appId
+        );
+    }
+
     /** Tear down one cached runtime through the serial queue. */
     private async teardownRuntime(appId: string): Promise<void> {
         const entry = this.runtimeCache.get(appId);
@@ -755,6 +774,15 @@ export class AppManager {
                 // the transition - and skip the teardown.
                 if (!this.lazySetupEnabled) return;
                 const appProxy = this.appProxies.get(appId);
+                if (
+                    this.runtimeCache.get(appId) !== entry ||
+                    appProxy !== proxy ||
+                    this.isRuntimeFocusProtected(appId)
+                ) {
+                    if (this.runtimeCache.get(appId) === entry) entry.state = "ready";
+                    this.windowManger.refreshApplianceRenderIntents?.();
+                    return;
+                }
                 let applianceReleaseIncomplete = false;
                 try {
                     // Slide already freezes on blur. Keep its setup scope,
@@ -775,11 +803,7 @@ export class AppManager {
                         // A minimized window retains the saved App focus,
                         // but mainView owns the visible runtime. Only protect
                         // a focus hand-off while Apps are actually visible.
-                        if (
-                            !this.attributes.minimized &&
-                            (this.store.focus === appId ||
-                                this.windowManger.getApplianceInteractionViewId?.() === appId)
-                        ) {
+                        if (this.isRuntimeFocusProtected(appId)) {
                             entry.state = "ready";
                             this.windowManger.refreshApplianceRenderIntents?.();
                             return;
@@ -1918,7 +1942,7 @@ export class AppManager {
                     failed = true;
                     return;
                 }
-                await this.evictBeforeSetup(focused);
+                await this.evictBeforeSetup(focused, valid);
                 if (!valid() || !targetAlive()) return;
                 if (!proxy.isSetup) {
                     try {
@@ -2069,7 +2093,7 @@ export class AppManager {
             // here; cache=1 defers its teardown until after focus commit),
             // then initialize only if needed. A Slide evicted from the LRU
             // still has a valid runtime and only needs cache registration.
-            await this.evictBeforeSetup(focused);
+            await this.evictBeforeSetup(focused, valid);
             if (!valid() || this.appProxies.get(focused) !== appProxy) return false;
             if (appProxy.isSetup) {
                 this.touchRuntime(focused);
@@ -2141,7 +2165,7 @@ export class AppManager {
         if (setupFailed) return true;
         await appRegister.notifyApp(appProxy.kind, "focus", { appId: focused });
         if (!valid()) return false;
-        await this.evictAfterFocusCommit(focused);
+        await this.evictAfterFocusCommit(focused, valid);
         return true;
     }
 

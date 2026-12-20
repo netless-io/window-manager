@@ -1418,7 +1418,7 @@ it("does not commit a TeleBox target removed during cache eviction", async () =>
     const write = vi.spyOn(f.manager.windowManger, "safeSetAttributes");
     f.manager.handleBoxFocus({ appId: "B", source: "telebox" });
     await flush();
-    expect(f.manager.evictBeforeSetup).toHaveBeenCalledWith("B");
+    expect(f.manager.evictBeforeSetup).toHaveBeenCalledWith("B", expect.any(Function));
 
     delete (f.attributes.apps as Record<string, unknown>).B;
     eviction.resolve(); await flush();
@@ -1939,4 +1939,48 @@ it("applies the shared force policy before a synchronized normal state", () => {
     expect(f.manager.windowManger.applyForceMaximized).toHaveBeenCalledWith(true);
     expect(f.manager.boxManager.setMaximized).toHaveBeenCalledWith(true);
     expect(write).toHaveBeenCalledWith({maximized: true});
+});
+
+it("stops an obsolete eviction when the cached candidate becomes the latest focus", async () => {
+    const f = fixture(true);
+    const a = f.app("A");
+    const b = f.app("B");
+    const c = f.app("C");
+    Object.assign(a, {kind: "Presentation", isSetup: true});
+    Object.assign(b, {kind: "Presentation"});
+    Object.assign(c, {kind: "Presentation", isSetup: true});
+    f.manager.runtimeCache.set("C", {state: "ready", lastUsed: 1});
+    f.manager.runtimeCache.set("A", {state: "ready", lastUsed: 2});
+    f.attributes.focus = "A";
+    f.manager._prevFocused = "A";
+    f.manager.activeLazyAppId = "A";
+    f.manager.windowManger.forceMaximized = true;
+    f.manager.windowManger.maxCachedAppsInMaximizedMode = 2;
+    f.manager.windowManger.getApplianceInteractionViewId = () =>
+        f.manager.pendingApplianceFocusViewId ?? f.attributes.focus;
+    f.manager.boxManager.getBox = vi.fn(() => ({zIndex: 1}));
+    f.manager.boxManager.getTopBox = vi.fn(() => ({zIndex: 1}));
+    f.manager.boxManager.setZIndex = vi.fn();
+    f.manager.boxManager.teleBoxManager = {makeBoxTop: vi.fn()};
+    const release = deferred();
+    const forceTeardown = vi.fn(async () => { await release.promise; return true; });
+    f.manager.windowManger._appliancePlugin = {forceTeardown};
+
+    const obsolete = f.manager.requestFocusAndWait("B");
+    await flush();
+    expect(forceTeardown.mock.calls).toEqual([["C"]]);
+    expect(f.manager.runtimeCache.get("C")?.state).toBe("tearing-down");
+    const latest = f.manager.requestFocusAndWait("C");
+    expect(await obsolete).toBe(false);
+    release.resolve();
+    await flush();
+    expect(forceTeardown.mock.calls).toEqual([["C"]]);
+    expect(await latest).toBe(true);
+    expect(f.attributes.focus).toBe("C");
+    expect(f.manager.activeLazyAppId).toBe("C");
+    expect(f.manager.runtimeCache.get("C")?.state).toBe("ready");
+    expect(f.manager.boxManager.focusBox).toHaveBeenCalledWith({appId: "C"});
+    expect(c.teardown).not.toHaveBeenCalled();
+    expect(b.ensureSetup).not.toHaveBeenCalled();
+    expect(f.manager.pendingApplianceFocusViewId).toBeUndefined();
 });

@@ -597,7 +597,7 @@ describe("AppManager lazy runtime cache", () => {
         });
         await manager.lazyFocusQueue;
 
-        expect(manager.evictBeforeSetup).toHaveBeenCalledWith("target");
+        expect(manager.evictBeforeSetup).toHaveBeenCalledWith("target", expect.any(Function));
         expect(manager.ensureLazyFocus).toHaveBeenCalledWith("target", 1, false, undefined, true);
     });
 
@@ -1419,6 +1419,26 @@ describe("AppManager lazy runtime cache", () => {
         await AppManager.prototype.enqueueAppSetup.call(manager, "zombie");
         expect(zombie.ensureSetup).not.toHaveBeenCalled();
     });
+
+    it.each(["evictBeforeSetup", "evictAfterFocusCommit"])(
+        "does not retry a protected cache entry in %s", async method => {
+            const manager = createLazyManager(1);
+            manager.appProxies = new Map([
+                ["previous", createProxy({isSetup: true})],
+                ["next", createProxy({isSetup: true})],
+            ]);
+            manager.runtimeCache.set("previous", {lastUsed: 1, state: "ready"});
+            manager.runtimeCache.set("next", {lastUsed: 2, state: "ready"});
+            manager.activeLazyAppId = "next";
+            // Teardown can return without removing a runtime protected by
+            // a newer focus. A single pass may not retry that candidate.
+            manager.teardownRuntime = vi.fn().mockResolvedValueOnce(undefined)
+                .mockRejectedValue(new Error("repeated eviction"));
+            await manager[method]("next");
+            expect(manager.teardownRuntime.mock.calls).toEqual([["previous"]]);
+            expect(manager.runtimeCache.size).toBe(2);
+        }
+    );
 
     it("trims the cache after focus commit and releases the old runtime last", async () => {
         const manager = createLazyManager(1);
