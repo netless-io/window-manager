@@ -520,6 +520,16 @@ export class WindowManager
         );
     }
 
+    private getApplianceToolView(): View | undefined {
+        if (!this.canOperateApplianceView()) return undefined;
+        if (this._appliancePlugin?.isViewRenderTransitioning) {
+            const target = this.getApplianceInteractionViewId();
+            // The same View must own admission and command dispatch.
+            if (target) return target === "mainView" ? this.mainView : this.queryOne(target)?.view;
+        }
+        return this.focusedView;
+    }
+
     public builtinAppOptions?: BuiltinAppOptions;
 
     private _originSize?: Readonly<Size>;
@@ -3115,25 +3125,22 @@ export class WindowManager
     }
 
     public delete(): void {
-        if (!this.canOperateApplianceView()) return;
-        this.focusedView?.delete();
-        this.Logger &&
-            this.Logger.info(`[WindowManager]: delete ${this.focusedView?.focusScenePath}`);
+        const view = this.getApplianceToolView();
+        if (!view) return;
+        view.delete();
+        this.Logger && this.Logger.info(`[WindowManager]: delete ${view.focusScenePath}`);
     }
 
     public copy(): void {
-        if (!this.canOperateApplianceView()) return;
-        this.focusedView?.copy();
+        this.getApplianceToolView()?.copy();
     }
 
     public paste(): void {
-        if (!this.canOperateApplianceView()) return;
-        this.focusedView?.paste();
+        this.getApplianceToolView()?.paste();
     }
 
     public duplicate(): void {
-        if (!this.canOperateApplianceView()) return;
-        this.focusedView?.duplicate();
+        this.getApplianceToolView()?.duplicate();
     }
 
     public insertText(x: number, y: number, text: string | undefined): string {

@@ -1618,6 +1618,26 @@ it("releases a hung renderer eviction without removing the live runtime", async 
     const next = vi.fn();
     await f.manager.setupTaskQueue.push("setup:next", () => 0, next);
     expect(next).toHaveBeenCalledOnce();
+
+    // A successful later focus restores cache eligibility. A subsequent
+    // eviction can reclaim the renderer without tearing down Slide runtime.
+    f.manager.windowManger._appliancePlugin.forceTeardown.mockResolvedValue(true);
+    f.manager.windowManger._appliancePlugin.reSetup = vi.fn().mockResolvedValue(true);
+    Object.assign(proxy, {view: {divElement: document.createElement("div")}});
+    f.manager.windowManger.maxCachedAppsInMaximizedMode = 1;
+    f.manager.boxManager.getBox = vi.fn((id: string) => ({ id, zIndex: 1 }));
+    f.manager.boxManager.getTopBox = vi.fn(() => ({ zIndex: 1 }));
+    f.manager.boxManager.setZIndex = vi.fn();
+    f.manager.boxManager.teleBoxManager = { makeBoxTop: vi.fn() };
+    f.focus("A");
+    await flush();
+    expect(f.manager.runtimeCache.get("A")?.state).toBe("ready");
+    const other = f.app("B");
+    f.focus("B");
+    await flush();
+    expect(other.isSetup).toBe(true);
+    expect(f.manager.runtimeCache.has("A")).toBe(false);
+    expect(proxy.teardown).not.toHaveBeenCalled();
 });
 
 it("settles a failed or hung renderer restore without blocking the queue forever", async () => {

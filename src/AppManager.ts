@@ -162,6 +162,7 @@ export class AppManager {
         {
             lastUsed: number;
             state: "setting-up" | "ready" | "tearing-down" | "pinned";
+            applianceReleaseIncomplete?: boolean;
         }
     >();
     private lruClock = 0;
@@ -753,6 +754,7 @@ export class AppManager {
                 // the transition - and skip the teardown.
                 if (!this.lazySetupEnabled) return;
                 const appProxy = this.appProxies.get(appId);
+                let applianceReleaseIncomplete = false;
                 try {
                     // Slide already freezes on blur. Keep its setup scope,
                     // DOM and listeners until the proxy is actually destroyed.
@@ -774,8 +776,10 @@ export class AppManager {
                             this.windowManger.refreshApplianceRenderIntents?.();
                             return;
                         }
-                        if (!released)
+                        if (!released) {
+                            applianceReleaseIncomplete = true;
                             throw new Error(`Appliance renderer teardown incomplete: ${appId}`);
+                        }
                     }
                     if (!this.retainsRuntimeAfterEviction(appId)) {
                         await appProxy?.teardown();
@@ -791,6 +795,7 @@ export class AppManager {
                     const failed = this.runtimeCache.get(appId);
                     if (failed === entry) {
                         failed.state = "pinned";
+                        failed.applianceReleaseIncomplete = applianceReleaseIncomplete;
                         failed.lastUsed = this.nextLru();
                     }
                     this.settingUpApps.delete(appId);
@@ -966,6 +971,7 @@ export class AppManager {
                     }
                     entry.state = "tearing-down";
                     const appProxy = this.appProxies.get(id);
+                    let applianceReleaseIncomplete = false;
                     try {
                         const appliance = this.windowManger._appliancePlugin;
                         if (appliance?.forceTeardown) {
@@ -984,8 +990,10 @@ export class AppManager {
                                 this.windowManger.refreshApplianceRenderIntents?.();
                                 return;
                             }
-                            if (!released)
+                            if (!released) {
+                                applianceReleaseIncomplete = true;
                                 throw new Error(`Appliance renderer teardown incomplete: ${id}`);
+                            }
                         }
                         if (!this.retainsRuntimeAfterEviction(id)) {
                             await appProxy?.teardown();
@@ -1000,6 +1008,7 @@ export class AppManager {
                         const failed = this.runtimeCache.get(id);
                         if (failed === entry) {
                             failed.state = "pinned";
+                            failed.applianceReleaseIncomplete = applianceReleaseIncomplete;
                             failed.lastUsed = this.nextLru();
                         }
                         this.settingUpApps.delete(id);
@@ -2113,6 +2122,15 @@ export class AppManager {
                 this.Logger?.warn(
                     `[WindowManager] Appliance View restore incomplete, appId: ${focused}`
                 );
+            else {
+                // A successful renderer restore proves this kind of pinned
+                // runtime can participate in subsequent eviction again.
+                const entry = this.runtimeCache.get(focused);
+                if (entry?.state === "pinned" && entry.applianceReleaseIncomplete) {
+                    entry.state = "ready";
+                    entry.applianceReleaseIncomplete = undefined;
+                }
+            }
         }
         this.commitLazyBoxFocus(focused, appProxy, publishZIndex);
         this.windowManger.refreshApplianceRenderIntents?.();

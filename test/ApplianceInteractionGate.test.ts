@@ -35,7 +35,7 @@ describe("forced-maximized Appliance interaction target", () => {
         Object.defineProperties(manager, {
             attributes: { value: { maximized: true, minimized: false, focus: "old", apps: { old: {}, next: {} } }, configurable: true },
             forceMaximized: { value: true },
-            mainView: { value: { divElement: main } },
+            mainView: { value: { divElement: main }, configurable: true },
         });
         manager.appManager = { boxManager: { boxState: "maximized" }, pendingApplianceFocusViewId: "next", isApplianceFocusPending: true };
         manager.queryAll = () => [{ view: { divElement: old } }];
@@ -117,5 +117,48 @@ describe("forced-maximized Appliance interaction target", () => {
             .toEqual([{ viewId: "mainView", visible: true }]);
         expect(manager.getApplianceInteractionViewId()).toBe("mainView");
         expect(manager.isApplianceInteractionBlocked()).toBe(false);
+    });
+    it.each([undefined, "deleted"])("routes a readonly recovered Box with shared focus %s", focus => {
+        const { manager } = make();
+        const main = { copy: vi.fn() };
+        const next = { copy: vi.fn() };
+        Object.defineProperty(manager, "mainView", { value: main });
+        manager.attributes.focus = focus;
+        manager.appManager.pendingApplianceFocusViewId = undefined;
+        manager.appManager.isApplianceFocusPending = false;
+        manager.appManager.localApplianceFocusViewId = "next";
+        manager.queryOne = () => ({ view: next });
+        manager.copy();
+        expect(next.copy).toHaveBeenCalledOnce();
+        expect(main.copy).not.toHaveBeenCalled();
+    });
+
+    it("routes all toolbar commands to the main board while minimized", () => {
+        const { manager } = make();
+        const methods = { delete: vi.fn(), copy: vi.fn(), paste: vi.fn(), duplicate: vi.fn() };
+        const hidden = { delete: vi.fn(), copy: vi.fn(), paste: vi.fn(), duplicate: vi.fn() };
+        Object.defineProperty(manager, "mainView", { value: methods });
+        manager.attributes.minimized = true;
+        manager.appManager.boxManager.boxState = "minimized";
+        manager.appManager.isApplianceFocusPending = false;
+        manager.appManager.focusApp = { view: hidden };
+        for (const command of ["delete", "copy", "paste", "duplicate"] as const) {
+            manager[command]();
+            expect(methods[command]).toHaveBeenCalledOnce();
+            expect(hidden[command]).not.toHaveBeenCalled();
+        }
+    });
+
+    it("does not fall back to another board if the target SDK View is absent", () => {
+        const { manager } = make();
+        const old = { copy: vi.fn() };
+        manager.appManager.focusApp = { view: old };
+        manager.appManager.isApplianceFocusPending = false;
+        manager.queryOne = () => undefined;
+        manager.copy();
+        expect(old.copy).not.toHaveBeenCalled();
+        manager._appliancePlugin = {};
+        manager.copy();
+        expect(old.copy).toHaveBeenCalledOnce();
     });
 });
