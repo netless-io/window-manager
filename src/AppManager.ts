@@ -352,6 +352,14 @@ export class AppManager {
         }
         const desired = this.desiredLazyFocus;
         const focused = desired ? desired.focused : this.store.focus;
+        // Initial invalid room focus is not a usable lazy target. Let
+        // focusByAttributes choose the highest existing Box once all mount.
+        if (this.initialFocusRecoveryPending && focused &&
+            focused === this.initialFocusRecoverySource &&
+            !this.attributes.apps?.[focused]) {
+            this.setupTaskQueue.resume();
+            return;
+        }
         if (
             focused &&
             focused === this.failedSetupFocusAppId &&
@@ -687,6 +695,39 @@ export class AppManager {
         }
     }
 
+    // Appliance recovery may use 10 + 20 + 40 + 80-second sync attempts.
+    // Bound optional plugin calls so they cannot indefinitely own the setup queue.
+    private async awaitApplianceLifecycle(
+        method: "forceTeardown" | "reSetup",
+        viewId: string
+    ): Promise<boolean> {
+        const appliance = this.windowManger._appliancePlugin;
+        const timeoutMs = method === "forceTeardown" ? 20_000 : 180_000;
+        let timer: ReturnType<typeof setTimeout> | undefined;
+        try {
+            return Boolean(
+                await Promise.race([
+                    Promise.resolve().then(() => appliance[method](viewId)),
+                    new Promise<boolean>(resolve => {
+                        timer = setTimeout(() => {
+                            this.Logger?.warn(
+                                `[WindowManager] Appliance ${method} timed out, viewId: ${viewId}`
+                            );
+                            resolve(false);
+                        }, timeoutMs);
+                    }),
+                ])
+            );
+        } catch (error) {
+            this.Logger?.warn(
+                `[WindowManager] Appliance ${method} failed, viewId: ${viewId}: ${error}`
+            );
+            return false;
+        } finally {
+            if (timer !== undefined) clearTimeout(timer);
+        }
+    }
+
     /** Tear down one cached runtime through the serial queue. */
     private async teardownRuntime(appId: string): Promise<void> {
         const entry = this.runtimeCache.get(appId);
@@ -717,13 +758,14 @@ export class AppManager {
                     // DOM and listeners until the proxy is actually destroyed.
                     const appliance = this.windowManger._appliancePlugin;
                     if (appliance?.forceTeardown) {
-                        const released = await appliance.forceTeardown(appId);
+                        const released = await this.awaitApplianceLifecycle("forceTeardown", appId);
                         // A room mode change can supersede the async renderer release.
                         if (
                             !this.lazySetupEnabled ||
                             this.appProxies.get(appId) !== appProxy ||
                             this.runtimeCache.get(appId) !== entry
                         ) {
+                            if (this.runtimeCache.get(appId) === entry) entry.state = "ready";
                             this.windowManger.refreshApplianceRenderIntents?.();
                             return;
                         }
@@ -747,7 +789,7 @@ export class AppManager {
                         `[WindowManager] runtime teardown failed for ${appId}, pinning cache slot: ${error}`
                     );
                     const failed = this.runtimeCache.get(appId);
-                    if (failed) {
+                    if (failed === entry) {
                         failed.state = "pinned";
                         failed.lastUsed = this.nextLru();
                     }
@@ -927,12 +969,16 @@ export class AppManager {
                     try {
                         const appliance = this.windowManger._appliancePlugin;
                         if (appliance?.forceTeardown) {
-                            const released = await appliance.forceTeardown(id);
+                            const released = await this.awaitApplianceLifecycle(
+                                "forceTeardown",
+                                id
+                            );
                             if (
                                 !this.lazySetupEnabled ||
                                 revision !== this.minimizedRevision ||
                                 !this.attributes.minimized ||
-                                this.appProxies.get(id) !== appProxy
+                                this.appProxies.get(id) !== appProxy ||
+                                this.runtimeCache.get(id) !== entry
                             ) {
                                 if (this.runtimeCache.get(id) === entry) entry.state = "ready";
                                 this.windowManger.refreshApplianceRenderIntents?.();
@@ -952,7 +998,7 @@ export class AppManager {
                             `[WindowManager] runtime teardown failed for ${id}, pinning cache slot: ${error}`
                         );
                         const failed = this.runtimeCache.get(id);
-                        if (failed) {
+                        if (failed === entry) {
                             failed.state = "pinned";
                             failed.lastUsed = this.nextLru();
                         }
@@ -1237,6 +1283,25 @@ export class AppManager {
         return this.activeLazyAppId;
     }
 
+    /** A read-only initial-focus recovery commits locally without writing room attributes. */
+    public get localApplianceFocusViewId(): string | undefined {
+        const intent = this.desiredLazyFocus;
+        const appId = intent?.focused;
+        if (
+            this.lazySetupEnabled &&
+            !this.attributes.minimized &&
+            intent?.localOnly &&
+            intent.previous === this.store.focus &&
+            appId &&
+            appId === this.activeLazyAppId &&
+            this.attributes.apps?.[appId] &&
+            this.appProxies.get(appId) &&
+            !this.appProxies.get(appId)?.isDestroyed
+        )
+            return appId;
+        return undefined;
+    }
+
     private pendingMainApplianceRestore?: Promise<boolean>;
 
     public get isApplianceFocusPending(): boolean {
@@ -1320,8 +1385,13 @@ export class AppManager {
             });
         });
         this.refresher.add("minimized", () => {
+            // The SDK may replace the attributes root for unrelated writes.
+            // Only a real minimized change should restart renderer recovery.
+            let previous: boolean | undefined;
             return autorun(() => {
-                const minimized = this.attributes.minimized;
+                const minimized = Boolean(this.attributes.minimized);
+                if (minimized === previous) return;
+                previous = minimized;
                 this.onMinimized(minimized);
             });
         });
@@ -1620,7 +1690,13 @@ export class AppManager {
         }
         if (this._prevFocused !== focused) {
             const previous = this._prevFocused;
-            if (this.lazySetupEnabled) {
+            const recoveringInitialFocus =
+                this.initialFocusRecoveryPending && focused !== undefined &&
+                focused === this.initialFocusRecoverySource &&
+                !this.attributes.apps?.[focused];
+            const hasLocalRecovery =
+                this.desiredLazyFocus?.localOnly && this.desiredLazyFocus.previous === focused;
+            if (this.lazySetupEnabled && !recoveringInitialFocus && !hasLocalRecovery) {
                 // Attributes changes are also a focus request source
                 // (manager.focusApp(), remote sync, reconnect). Record the
                 // desired target before any queued blur can run, regardless
@@ -1638,6 +1714,7 @@ export class AppManager {
             internalEmitter.emit("focusedChange", { focused, prev: previous });
             this._prevFocused = focused;
             if (this.lazySetupEnabled) {
+                if (recoveringInitialFocus || hasLocalRecovery) return;
                 const generation = ++this.lazyFocusGeneration;
                 this.scheduleLazyIntent({
                     previous: localFeedback ? undefined : previous,
@@ -2005,7 +2082,7 @@ export class AppManager {
         if (!valid()) return false;
         const appliance = this.windowManger._appliancePlugin;
         if (!setupFailed && appProxy.view?.divElement && appliance?.reSetup) {
-            const ready = await appliance.reSetup(focused);
+            const ready = await this.awaitApplianceLifecycle("reSetup", focused);
             if (!valid()) return false;
             if (!ready)
                 this.Logger?.warn(
@@ -2345,20 +2422,24 @@ export class AppManager {
         this.pendingMainApplianceRestore = undefined;
         const appliance = this.windowManger._appliancePlugin;
         if (minimized === true && this.windowManger.forceMaximized && appliance?.reSetup) {
-            // Establish the main View intent before blurring/suspending the App.
+            // Publish the main View intent before blurring the App. The two
+            // renderers may transition independently; the input barrier remains
+            // until mainView has completed restoration.
             this.windowManger.refreshApplianceRenderIntents?.();
-            const restored = Promise.resolve(appliance.reSetup("mainView"));
-            this.pendingMainApplianceRestore = restored;
-            const settled = () => {
-                if (
-                    restoreRevision !== this.minimizedRevision ||
-                    this.pendingMainApplianceRestore !== restored
-                )
-                    return;
-                this.pendingMainApplianceRestore = undefined;
-                this.windowManger.refreshApplianceRenderIntents?.();
-            };
-            void restored.then(settled, settled);
+            if (appliance.isViewRenderTransitioning?.("mainView") !== false) {
+                const restored = this.awaitApplianceLifecycle("reSetup", "mainView");
+                this.pendingMainApplianceRestore = restored;
+                const settled = () => {
+                    if (
+                        restoreRevision !== this.minimizedRevision ||
+                        this.pendingMainApplianceRestore !== restored
+                    )
+                        return;
+                    this.pendingMainApplianceRestore = undefined;
+                    this.windowManger.refreshApplianceRenderIntents?.();
+                };
+                void restored.then(settled, settled);
+            }
         }
         if (!minimized && this.windowManger.forceMaximized && !this.attributes.maximized) {
             this.Logger?.warn(
@@ -2802,7 +2883,9 @@ export class AppManager {
                 appIds.length === this.initialFocusRecoveryAppIds.size &&
                 appIds.every(id => this.initialFocusRecoveryAppIds.has(id)) &&
                 focusAppId === this.initialFocusRecoverySource &&
-                !this.desiredLazyFocus?.focused
+                (!this.desiredLazyFocus?.focused ||
+                    (!this.desiredLazyFocus.commitAfterSetup &&
+                        this.desiredLazyFocus.focused === focusAppId))
             ) {
                 const target = appIds.sort((a, b) => {
                     const left = Number(apps[a]?.state?.zIndex) || 0;

@@ -3,6 +3,7 @@ vi.mock("white-web-sdk", async () => ({ ...(await import("../__mocks__/white-web
 vi.mock("../src/View/MainView", () => ({ MainViewProxy: class {} }));
 import { AppManager, LazySetupWaitError } from "../src/AppManager";
 import { SetupQueue } from "../src/Utils/SetupQueue";
+import { WindowManager } from "../src/index";
 
 const flush = async () => { for (let i = 0; i < 60; i++) await Promise.resolve(); };
 const deferred = () => {
@@ -937,12 +938,23 @@ it.each([true, false])(
         f.manager.boxManager.setZIndex = vi.fn();
         f.manager.boxManager.teleBoxManager = { makeBoxTop: vi.fn() };
 
+        // Initial autoruns may reconcile activity/focus before all Boxes exist.
+        f.manager.refreshLazyActivity();
+        f.manager.handleFocusChange("deleted");
+        await flush();
         f.manager.focusByAttributes(f.attributes.apps);
         await flush();
 
         expect(app.ensureSetup).toHaveBeenCalledTimes(1);
         expect(f.attributes.focus).toBe(writable ? "B" : "deleted");
         expect(f.manager.boxManager.focusBox).toHaveBeenCalledWith({ appId: "B" });
+        expect(f.manager.localApplianceFocusViewId).toBe(writable ? undefined : "B");
+        Object.assign(f.attributes, {maximized: true});
+        Object.assign(f.manager.windowManger, {appManager: f.manager});
+        const wm = f.manager.windowManger;
+        expect(WindowManager.prototype.getApplianceInteractionViewId.call(wm)).toBe("B");
+        expect(WindowManager.prototype.getApplianceRenderIntents.call(wm).filter(v => v.visible))
+            .toEqual([{viewId: "B", visible: true}]);
     }
 );
 
@@ -1048,8 +1060,20 @@ it("recovers the highest Box locally on a read-only client", async () => {
     expect(f.manager.store.updateAppState).not.toHaveBeenCalled();
     expect(f.manager.isLazyFocusCommitted("B")).toBe(true);
     expect(f.manager.isLazyResourceFocused("B")).toBe(true);
+    expect(f.manager.localApplianceFocusViewId).toBe("B");
+    Object.assign(f.attributes, {maximized: true});
+    const wm = Object.assign(f.manager.windowManger, {appManager: f.manager});
+    expect(WindowManager.prototype.getApplianceInteractionViewId.call(wm)).toBe("B");
+    expect(WindowManager.prototype.getApplianceRenderIntents.call(wm).filter(v => v.visible))
+        .toEqual([{viewId: "B", visible: true}]);
     f.manager.refreshLazyActivity(); await flush();
     expect(app.ensureSetup).toHaveBeenCalledOnce();
+    expect(f.manager.localApplianceFocusViewId).toBe("B");
+    f.attributes.minimized = true;
+    expect(f.manager.localApplianceFocusViewId).toBeUndefined();
+    f.attributes.minimized = false;
+    f.focus("A"); await flush();
+    expect(f.manager.localApplianceFocusViewId).toBeUndefined();
 });
 
 it("keeps a read-only recovered Box focused after setup failure", async () => {
@@ -1576,4 +1600,95 @@ it("destroying an unstarted target removes only its pending setup", async () => 
     expect(b.ensureSetup).not.toHaveBeenCalled();
     expect(e.ensureSetup).toHaveBeenCalledOnce();
     a.resolve(); await flush();
+});
+
+it("releases a hung renderer eviction without removing the live runtime", async () => {
+    const f = fixture();
+    const proxy = f.app("A");
+    proxy.isSetup = true;
+    f.manager.runtimeCache.set("A", {state: "ready", lastUsed: 1});
+    f.manager.windowManger._appliancePlugin = {forceTeardown: vi.fn(() => new Promise(() => {}))};
+    const pending = f.manager.teardownRuntime("A");
+    await flush();
+    expect(f.manager.runtimeCache.get("A").state).toBe("tearing-down");
+    vi.advanceTimersByTime(20_000);
+    await pending;
+    expect(f.manager.runtimeCache.get("A").state).toBe("pinned");
+    expect(proxy.teardown).not.toHaveBeenCalled();
+    const next = vi.fn();
+    await f.manager.setupTaskQueue.push("setup:next", () => 0, next);
+    expect(next).toHaveBeenCalledOnce();
+});
+
+it("settles a failed or hung renderer restore without blocking the queue forever", async () => {
+    const f = fixture();
+    f.manager.windowManger._appliancePlugin = {reSetup: vi.fn(() => new Promise(() => {}))};
+    const restore = f.manager.awaitApplianceLifecycle("reSetup", "mainView");
+    await flush();
+    vi.advanceTimersByTime(179_999);
+    let settled = false;
+    void restore.then(() => { settled = true; });
+    await flush();
+    expect(settled).toBe(false);
+    vi.advanceTimersByTime(1);
+    expect(await restore).toBe(false);
+    f.manager.windowManger._appliancePlugin.reSetup.mockRejectedValueOnce(new Error("failed"));
+    expect(await f.manager.awaitApplianceLifecycle("reSetup", "mainView")).toBe(false);
+    f.manager.windowManger._appliancePlugin.reSetup.mockResolvedValueOnce(true);
+    expect(await f.manager.awaitApplianceLifecycle("reSetup", "mainView")).toBe(true);
+});
+
+it("restores cache bookkeeping when a renderer teardown is superseded", async () => {
+    const f = fixture();
+    const a = f.app("A");
+    a.isSetup = true;
+    const entry = {state: "ready", lastUsed: 1};
+    f.manager.runtimeCache.set("A", entry);
+    let finish!: (ok: boolean) => void;
+    f.manager.windowManger._appliancePlugin = {
+        forceTeardown: () => new Promise<boolean>(resolve => { finish = resolve; }),
+    };
+    const release = f.manager.teardownRuntime("A");
+    await flush();
+    expect(entry.state).toBe("tearing-down");
+    f.manager.windowManger.lazySetupInMaximizedMode = false;
+    finish(true);
+    await release;
+    expect(entry.state).toBe("ready");
+    expect(a.teardown).not.toHaveBeenCalled();
+});
+
+it("clears the main View restore barrier after the plugin watchdog settles", async () => {
+    const f = fixture(true);
+    f.attributes.minimized = true;
+    Object.assign(f.attributes, {maximized: true});
+    Object.assign(f.manager.windowManger, {
+        forceMaximized: true, lazySetupInMaximizedMode: false,
+        _appliancePlugin: {reSetup: () => new Promise(() => {})},
+    });
+    f.manager.boxManager.minimized = true;
+    f.manager.refreshLazyActivity = vi.fn();
+    f.manager.onMinimized(true);
+    await flush();
+    expect(f.manager.isApplianceFocusPending).toBe(true);
+    vi.advanceTimersByTime(180_000);
+    await flush();
+    expect(f.manager.isApplianceFocusPending).toBe(false);
+});
+
+it("does not restore an already active main renderer", async () => {
+    const f = fixture(true);
+    f.attributes.minimized = true;
+    Object.assign(f.attributes, {maximized: true});
+    const reSetup = vi.fn().mockResolvedValue(true);
+    Object.assign(f.manager.windowManger, {
+        forceMaximized: true, lazySetupInMaximizedMode: false,
+        _appliancePlugin: {reSetup, isViewRenderTransitioning: () => false},
+    });
+    f.manager.boxManager.minimized = true;
+    f.manager.refreshLazyActivity = vi.fn();
+    f.manager.onMinimized(true);
+    await flush();
+    expect(reSetup).not.toHaveBeenCalled();
+    expect(f.manager.isApplianceFocusPending).toBe(false);
 });

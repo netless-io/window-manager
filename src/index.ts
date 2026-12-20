@@ -389,6 +389,8 @@ export class WindowManager
     public beginApplianceWindowIntent(viewId: string): void {
         if (!this.forceMaximized || !this._appliancePlugin?.isViewRenderTransitioning) return;
         const attrs = this.attributes;
+        // Focusing a minimized Box changes its saved focus, leaving mainView visible.
+        if (attrs?.minimized && viewId !== "mainView") return;
         const actual = attrs?.minimized ? "mainView" : attrs?.focus || "mainView";
         if (!this.pendingApplianceWindowIntent && actual === viewId) return;
         if (this.pendingApplianceWindowIntent?.viewId === viewId) return;
@@ -419,6 +421,7 @@ export class WindowManager
         if (
             !this.forceMaximized ||
             actual === intent.viewId ||
+            Boolean(attrs?.minimized) ||
             (intent.viewId !== "mainView" && !attrs?.apps?.[intent.viewId])
         )
             this.clearApplianceWindowIntent();
@@ -427,13 +430,13 @@ export class WindowManager
     /** The local render policy is also read synchronously before Appliance mounts Views. */
     public getApplianceRenderIntents(): ApplianceRenderIntent[] {
         const attrs = this.attributes;
-        const local = this.pendingApplianceWindowIntent?.viewId;
+        const local = attrs?.minimized ? undefined : this.pendingApplianceWindowIntent?.viewId;
         const pending = this.appManager?.pendingApplianceFocusViewId;
         const intents = computeApplianceRenderIntents(
             this.forceMaximized,
             Boolean(local && local !== "mainView") || Boolean(attrs?.maximized),
             local ? local === "mainView" : Boolean(attrs?.minimized),
-            local ?? pending ?? attrs?.focus,
+            local ?? pending ?? this.appManager?.localApplianceFocusViewId ?? attrs?.focus,
             Object.keys(attrs?.apps || {})
         );
         // While a lazy App is preparing, the old Box is still visible. Retain
@@ -463,9 +466,14 @@ export class WindowManager
     public getApplianceInteractionViewId(): string | undefined {
         const attrs = this.attributes;
         if (!this.forceMaximized || (!attrs?.maximized && !attrs?.minimized)) return undefined;
-        if (this.pendingApplianceWindowIntent) return this.pendingApplianceWindowIntent.viewId;
         if (attrs.minimized) return "mainView";
-        return this.appManager?.pendingApplianceFocusViewId ?? attrs.focus ?? "mainView";
+        if (this.pendingApplianceWindowIntent) return this.pendingApplianceWindowIntent.viewId;
+        return (
+            this.appManager?.pendingApplianceFocusViewId ??
+            this.appManager?.localApplianceFocusViewId ??
+            attrs.focus ??
+            "mainView"
+        );
     }
 
     /** The previously visible View must also reject edits during a focus hand-off. */

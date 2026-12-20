@@ -90,4 +90,32 @@ describe("forced-maximized Appliance interaction target", () => {
         manager._appliancePlugin.isViewRenderTransitioning = () => false;
         expect(manager.shouldBlockApplianceContentInput(main)).toBe(false);
     });
+    it("uses the locally committed read-only Box for both render and interaction", () => {
+        const { manager } = make();
+        manager.appManager.pendingApplianceFocusViewId = undefined;
+        manager.appManager.isApplianceFocusPending = false;
+        manager.appManager.localApplianceFocusViewId = "next";
+        for (const focus of [undefined, "deleted"]) {
+            manager.attributes.focus = focus;
+            expect(manager.getApplianceInteractionViewId()).toBe("next");
+            expect(manager.getApplianceRenderIntents().filter((v: any) => v.visible))
+                .toEqual([{ viewId: "next", visible: true }]);
+        }
+        manager.attributes.focus = "old";
+        manager.appManager.localApplianceFocusViewId = undefined;
+        expect(manager.getApplianceInteractionViewId()).toBe("old");
+    });
+
+    it("keeps mainView visible while focus changes on a minimized Box", async () => {
+        const { manager } = make();
+        manager.attributes.minimized = true;
+        manager.appManager.pendingApplianceFocusViewId = undefined;
+        manager.appManager.isApplianceFocusPending = false;
+        manager.appManager.boxManager.boxState = "minimized";
+        manager.beginApplianceWindowIntent("next");
+        expect(manager.getApplianceRenderIntents().filter((v: any) => v.visible))
+            .toEqual([{ viewId: "mainView", visible: true }]);
+        expect(manager.getApplianceInteractionViewId()).toBe("mainView");
+        expect(manager.isApplianceInteractionBlocked()).toBe(false);
+    });
 });
