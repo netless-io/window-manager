@@ -1869,3 +1869,74 @@ it.each([undefined, "A"])(
         expect(f.manager.runtimeCache.size).toBe(0);
     }
 );
+
+it("reconciles the latest eager focus after a deferred restore selects the old top Box", async () => {
+    const f = fixture(true);
+    Object.assign(f.attributes, {maximized: true, minimized: true, focus: "B"});
+    f.app("P").isSetup = true;
+    f.app("B").isSetup = true;
+    f.manager.windowManger.lazySetupInMaximizedMode = false;
+    f.manager.windowManger.forceMaximized = true;
+    f.manager.windowManger._appliancePlugin = {isViewRenderTransitioning: () => false};
+    f.manager.windowManger.getApplianceInteractionViewId = () => f.attributes.minimized ? "mainView" : f.attributes.focus;
+    let minimized = true;
+    let focused = "P";
+    f.manager.boxManager = {
+        get minimized() { return minimized; },
+        get boxState() { return minimized ? "minimized" : "maximized"; },
+        setMinimized: vi.fn((value: boolean) => {
+            minimized = value;
+            if (!value) focused = "P"; // TeleBox automatically selects its top Box.
+        }),
+        getBox: vi.fn((id: string) => ({id})),
+        getFocusBox: vi.fn(() => ({id: focused})),
+        focusBox: vi.fn(({appId}: {appId: string}) => { focused = appId; }),
+        blurAllBox: vi.fn(),
+    };
+    f.attributes.minimized = false;
+    f.manager.onMinimized(false);
+    vi.runOnlyPendingTimers();
+    await flush();
+    expect(focused).toBe("B");
+    expect(f.attributes.focus).toBe("B");
+    focused = "P";
+    f.manager.refreshLazyActivity();
+    expect(focused).toBe("B");
+});
+
+it("ignores a deferred eager minimize once the synchronized state has restored", async () => {
+    const f = fixture(true);
+    Object.assign(f.attributes, {maximized: true, minimized: false});
+    f.manager.windowManger.lazySetupInMaximizedMode = false;
+    f.manager.windowManger.forceMaximized = true;
+    f.manager.boxManager.minimized = false;
+    f.manager.boxManager.setMinimized = vi.fn();
+    f.attributes.minimized = true;
+    f.manager.onMinimized(true);
+    f.attributes.minimized = false;
+    f.manager.onMinimized(false);
+    vi.runOnlyPendingTimers();
+    await flush();
+    expect(f.manager.boxManager.setMinimized).not.toHaveBeenCalledWith(true);
+});
+
+it("applies the shared force policy before a synchronized normal state", () => {
+    const f = fixture(true);
+    Object.assign(f.attributes, {maximized: false, minimized: false, forceMaximized: undefined});
+    let localForce = true;
+    f.manager.windowManger.lazySetupInMaximizedMode = false;
+    Object.defineProperty(f.manager.windowManger, "forceMaximized", {get: () => localForce});
+    f.manager.windowManger.applyForceMaximized = vi.fn((force: boolean) => { localForce = force; });
+    f.manager.boxManager.setMaximized = vi.fn();
+    f.manager.refreshLazyActivity = vi.fn();
+    const write = vi.spyOn(f.manager.windowManger, "safeSetAttributes");
+    f.manager.handleObservedMaximized();
+    expect(f.manager.windowManger.applyForceMaximized).toHaveBeenCalledWith(false);
+    expect(f.manager.boxManager.setMaximized).toHaveBeenCalledWith(false);
+    expect(write).not.toHaveBeenCalled();
+    Object.assign(f.attributes, {forceMaximized: true});
+    f.manager.handleObservedMaximized();
+    expect(f.manager.windowManger.applyForceMaximized).toHaveBeenCalledWith(true);
+    expect(f.manager.boxManager.setMaximized).toHaveBeenCalledWith(true);
+    expect(write).toHaveBeenCalledWith({maximized: true});
+});

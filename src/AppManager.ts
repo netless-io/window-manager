@@ -344,6 +344,7 @@ export class AppManager {
         }
         if (!this.lazySetupEnabled) {
             this.reserveLazyZIndex(undefined);
+            this.reconcileEagerApplianceFocus();
             this.setupTaskQueue.resume();
             return;
         }
@@ -1392,21 +1393,7 @@ export class AppManager {
         this.addAppCloseListener();
         this.addBoxesStatusChangeListener();
         this.refresher.add("maximized", () => {
-            return autorun(() => {
-                const maximized = this.attributes.maximized;
-                if (!maximized && this.windowManger.forceMaximized) {
-                    this.Logger?.warn(
-                        "[WindowManager] ignored remote normal state while forceMaximized is enabled"
-                    );
-                    if (this.windowManger.canOperate) {
-                        this.windowManger.safeSetAttributes({ maximized: true });
-                    }
-                    this.boxManager?.setMaximized(true);
-                    return;
-                }
-                this.boxManager?.setMaximized(Boolean(maximized));
-                this.refreshLazyActivity();
-            });
+            return autorun(() => this.handleObservedMaximized());
         });
         this.refresher.add("minimized", () => {
             // The SDK may replace the attributes root for unrelated writes.
@@ -1433,7 +1420,7 @@ export class AppManager {
         });
         this.refresher.add("forceMaximized", () => {
             return autorun(() => {
-                this.windowManger.applyForceMaximized(this.attributes.forceMaximized === true);
+                this.reconcileRoomForcePolicy();
             });
         });
         this.refresher.add("registeredChange", () => {
@@ -2474,7 +2461,62 @@ export class AppManager {
         });
     };
 
+    /** SDK attributes may be replaced in one update. Observe the shared
+     * force policy before enforcing a maximized/minimized state so the old
+     * local policy cannot overwrite an already-authorized normal state. */
+    private reconcileRoomForcePolicy(): boolean {
+        const force = this.attributes.forceMaximized === true;
+        if (this.windowManger.forceMaximized !== force)
+            this.windowManger.applyForceMaximized?.(force);
+        return force;
+    }
+
+    private handleObservedMaximized(): void {
+        const force = this.reconcileRoomForcePolicy();
+        const maximized = this.attributes.maximized;
+        if (!maximized && force) {
+            this.Logger?.warn(
+                "[WindowManager] ignored remote normal state while forceMaximized is enabled"
+            );
+            if (this.windowManger.canOperate)
+                this.windowManger.safeSetAttributes({ maximized: true });
+            this.boxManager?.setMaximized(true);
+            return;
+        }
+        this.boxManager?.setMaximized(Boolean(maximized));
+        this.refreshLazyActivity();
+    }
+
+    /** TeleBox may select its top Box when an eager window is restored.
+     * A delayed restore (especially after background suspension) must not
+     * replace the current authoritative annotation target. */
+    private reconcileEagerApplianceFocus(): void {
+        const box = this.boxManager;
+        if (
+            this.destroyed ||
+            this.lazySetupEnabled ||
+            !this.windowManger.forceMaximized ||
+            !this.windowManger._appliancePlugin?.isViewRenderTransitioning ||
+            this.attributes.minimized ||
+            !this.attributes.maximized ||
+            box?.boxState !== "maximized" ||
+            (typeof document !== "undefined" && document.visibilityState === "hidden")
+        ) return;
+        const target =
+            this.windowManger.getApplianceInteractionViewId?.() ?? this.store.focus;
+        if (
+            !target ||
+            target === "mainView" ||
+            !this.attributes.apps?.[target] ||
+            !box.getBox(target) ||
+            box.getFocusBox()?.id === target
+        ) return;
+        box.focusBox({ appId: target });
+        this.windowManger.refreshApplianceRenderIntents?.();
+    }
+
     private onMinimized = (minimized: boolean | undefined) => {
+        this.reconcileRoomForcePolicy();
         this.minimizedRevision = (this.minimizedRevision ?? 0) + 1;
         const restoreRevision = this.minimizedRevision;
         this.pendingMainApplianceRestore = undefined;
@@ -2530,7 +2572,17 @@ export class AppManager {
                 this.boxManager?.setMinimized(Boolean(minimized));
             } else {
                 setTimeout(() => {
-                    this.boxManager?.setMinimized(Boolean(minimized));
+                    // A suspended page can receive multiple room updates
+                    // before these eager timers run again.
+                    if (
+                        this.destroyed ||
+                        this.lazySetupEnabled ||
+                        restoreRevision !== this.minimizedRevision
+                    ) return;
+                    const latest = Boolean(this.attributes.minimized);
+                    if (this.boxManager?.minimized !== latest)
+                        this.boxManager?.setMinimized(latest);
+                    this.reconcileEagerApplianceFocus();
                 }, 0);
             }
         }
