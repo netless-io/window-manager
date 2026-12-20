@@ -2115,3 +2115,61 @@ it("clears an already-ready setup and preserves an immediate replacement after c
     expect(app.ensureSetup).not.toHaveBeenCalled();
     expect(f.manager.settingUpApps.size).toBe(0);
 });
+
+it.each(["local", "remote"])("settles lazy add and focus on %s forceMaximized exit without canceling setup", async source => {
+    const f = fixture(true);
+    const setup = deferred();
+    const app = f.app("B", setup.promise);
+    Object.assign(app, {id: "B", kind: "Presentation"});
+    f.manager.beforeAddApp = vi.fn().mockResolvedValue({appId: "B", needFocus: true});
+    f.manager.baseInsertApp = vi.fn().mockResolvedValue(app);
+    f.manager.afterAddApp = vi.fn();
+    f.manager.boxManager.getBox = vi.fn(() => ({zIndex: 1}));
+    const wm = f.manager.windowManger;
+    Object.assign(wm, {
+        _forceMaximized: true, _lazySetupInMaximizedMode: true,
+        _requestedUseBoxesStatus: false, appManager: f.manager, useBoxesStatus: false,
+        boxManager: {setForceMaximized: vi.fn()}, setEffectiveUseBoxesStatus: vi.fn(),
+        refreshApplianceRenderIntents: vi.fn(), applyForceMaximized: WindowManager.prototype.applyForceMaximized,
+        safeSetAttributes: vi.fn((attrs: {forceMaximized?: boolean; focus?: string}) => {
+            if ("focus" in attrs) f.focus(attrs.focus);
+            if ("forceMaximized" in attrs) Object.assign(f.attributes, {forceMaximized: attrs.forceMaximized});
+        }),
+    });
+    Object.defineProperty(wm, "lazySetupInMaximizedMode", {get: () => wm._lazySetupInMaximizedMode});
+    Object.defineProperty(wm, "forceMaximized", {get: () => wm._forceMaximized});
+    const added = f.manager.addApp({kind: "Presentation"}, false);
+    await flush();
+    expect(app.ensureSetup).toHaveBeenCalledOnce();
+    const focus = f.manager.requestFocusAndWait("B");
+    await flush();
+    expect(f.manager.pendingAddSetupWaiter).toBeDefined();
+    expect(f.manager.pendingFocusCommit).toBeDefined();
+    const pendingSetup = f.manager.settingUpApps.get("B");
+    if (source === "local") WindowManager.prototype.setForceMaximized.call(wm, false);
+    else wm.applyForceMaximized(false);
+    await flush();
+    expect(f.manager.pendingAddSetupWaiter).toBeUndefined();
+    expect(f.manager.pendingFocusCommit).toBeUndefined();
+    expect(await added).toBeUndefined();
+    expect(await focus).toBe(false);
+    expect(f.manager.settingUpApps.get("B")).toBe(pendingSetup);
+    expect(f.manager.enqueueAppSetup("B")).toBe(pendingSetup);
+    setup.resolve();
+    await pendingSetup;
+    await flush();
+    expect(app.isSetup).toBe(true);
+    expect(app.ensureSetup).toHaveBeenCalledOnce();
+    vi.advanceTimersByTime(31_000);
+    await flush();
+    expect(wm.Logger.error).not.toHaveBeenCalledWith(expect.stringContaining("lazy add setup wait timeout"));
+    expect(wm.Logger.warn).not.toHaveBeenCalledWith(expect.stringContaining("focus commit timeout"));
+});
+
+it("does not register a lazy add waiter after the policy has already switched", async () => {
+    const f = fixture(true);
+    const app = f.app("B");
+    f.manager.windowManger.lazySetupInMaximizedMode = false;
+    await expect(f.manager.waitForLazyAddedAppSetup("B", app)).rejects.toMatchObject({reason: "failed"});
+    expect(f.manager.pendingAddSetupWaiter).toBeUndefined();
+});

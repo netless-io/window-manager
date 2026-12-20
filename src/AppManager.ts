@@ -431,6 +431,7 @@ export class AppManager {
         app: AppProxy,
         timeoutMs = this.addSetupWaitTimeout
     ): Promise<void> {
+        if (!this.lazySetupEnabled) return Promise.reject(new LazySetupWaitError("failed", appId));
         if (this.isAddedAppFocusCommitted(appId)) return Promise.resolve();
         const previous = this.pendingAddSetupWaiter;
         if (previous) {
@@ -873,6 +874,16 @@ export class AppManager {
         // running task can settle, but its continuation must become a no-op.
         this.lazyFocusGeneration += 1;
         this.activityRevision = (this.activityRevision ?? 0) + 1;
+        // The old lazy focus commit is no longer reachable in eager mode.
+        // End its API waiters without canceling the physical setup task.
+        const added = this.pendingAddSetupWaiter;
+        if (added) this.rejectAddSetupWaiter(added, new LazySetupWaitError("failed", added.appId));
+        const pending = this.pendingFocusCommit;
+        if (pending) {
+            this.pendingFocusCommit = undefined;
+            clearTimeout(pending.timer);
+            pending.resolve(false);
+        }
         for (const proxy of this.appProxies?.values() ?? []) void proxy.emitAppActivityEvent?.();
         this.setupTaskQueue.resume();
     }
