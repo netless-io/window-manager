@@ -959,8 +959,12 @@ export class AppManager {
                     revision !== this.minimizedRevision
                 )
                     return;
+                const isBatchCurrent = () =>
+                    this.lazySetupEnabled &&
+                    this.attributes.minimized &&
+                    revision === this.minimizedRevision;
                 for (const id of ids) {
-                    if (!this.attributes.minimized || revision !== this.minimizedRevision) return;
+                    if (!isBatchCurrent()) return;
                     const entry = this.runtimeCache.get(id);
                     if (!entry || entry.state !== "ready") continue;
                     if (
@@ -979,16 +983,20 @@ export class AppManager {
                                 "forceTeardown",
                                 id
                             );
+                            if (!isBatchCurrent()) {
+                                if (this.runtimeCache.get(id) === entry) entry.state = "ready";
+                                this.windowManger.refreshApplianceRenderIntents?.();
+                                return;
+                            }
+                            // Closing or replacing one App invalidates only
+                            // its release, not the rest of the minimized cache.
                             if (
-                                !this.lazySetupEnabled ||
-                                revision !== this.minimizedRevision ||
-                                !this.attributes.minimized ||
                                 this.appProxies.get(id) !== appProxy ||
                                 this.runtimeCache.get(id) !== entry
                             ) {
                                 if (this.runtimeCache.get(id) === entry) entry.state = "ready";
                                 this.windowManger.refreshApplianceRenderIntents?.();
-                                return;
+                                continue;
                             }
                             if (!released) {
                                 applianceReleaseIncomplete = true;
@@ -1006,19 +1014,21 @@ export class AppManager {
                             `[WindowManager] runtime teardown failed for ${id}, pinning cache slot: ${error}`
                         );
                         const failed = this.runtimeCache.get(id);
-                        if (failed === entry) {
+                        if (failed === entry && this.appProxies.get(id) === appProxy) {
                             failed.state = "pinned";
                             failed.applianceReleaseIncomplete = applianceReleaseIncomplete;
                             failed.lastUsed = this.nextLru();
+                            this.settingUpApps.delete(id);
                         }
-                        this.settingUpApps.delete(id);
                         continue;
                     }
-                    this.runtimeCache.delete(id);
-                    this.settingUpApps.delete(id);
-                    if (revision !== this.minimizedRevision || !this.attributes.minimized) return;
+                    if (this.runtimeCache.get(id) === entry && this.appProxies.get(id) === appProxy) {
+                        this.runtimeCache.delete(id);
+                        this.settingUpApps.delete(id);
+                    }
+                    if (!isBatchCurrent()) return;
                 }
-                this.activeLazyAppId = undefined;
+                if (isBatchCurrent()) this.activeLazyAppId = undefined;
             }
         );
     }

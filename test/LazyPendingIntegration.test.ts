@@ -1749,3 +1749,57 @@ it("preserves an eager target blurred during renderer recovery", () => {
     f.manager.handleBoxBlurred({appId: "A"});
     expect(f.attributes.focus).toBeUndefined();
 });
+
+it.each(["closed", "replaced", "unminimized"] as const)(
+    "isolates an invalid minimized eviction (%s) from later cache entries",
+    async invalidation => {
+        const f = fixture(true);
+        const a = f.app("A");
+        const b = f.app("B");
+        Object.assign(a, { kind: "Presentation", isSetup: true });
+        Object.assign(b, { kind: "Presentation", isSetup: true });
+        f.manager.runtimeCache.set("A", { state: "ready", lastUsed: 1 });
+        f.manager.runtimeCache.set("B", { state: "ready", lastUsed: 2 });
+        f.manager.activeLazyAppId = "B";
+        f.attributes.minimized = true;
+        let finish!: (ok: boolean) => void;
+        const release = vi.fn((id: string) => id === "A"
+            ? new Promise<boolean>(resolve => { finish = resolve; })
+            : Promise.resolve(true));
+        f.manager.windowManger._appliancePlugin = { forceTeardown: release };
+        f.manager.boxManager.minimized = true;
+        f.manager.boxManager.setMinimized = vi.fn();
+        f.manager.refreshLazyActivity = vi.fn();
+        f.manager.onMinimized(true);
+        await flush();
+        expect(release).toHaveBeenCalledWith("A");
+        let replacement: unknown;
+        if (invalidation === "closed") {
+            f.manager.notifyAppDestroyed("A");
+            f.manager.appProxies.delete("A");
+        } else if (invalidation === "replaced") {
+            const proxy = f.app("A");
+            Object.assign(proxy, {kind: "Presentation", isSetup: true});
+            replacement = {state: "ready", lastUsed: 3};
+            f.manager.runtimeCache.set("A", replacement);
+        } else {
+            f.attributes.minimized = false;
+            f.manager.onMinimized(false);
+        }
+        finish(true);
+        await f.manager.minimizedCleanup;
+        await flush();
+        expect(a.teardown).not.toHaveBeenCalled();
+        if (invalidation === "unminimized") {
+            expect(release.mock.calls).toEqual([["A"]]);
+            expect(b.teardown).not.toHaveBeenCalled();
+            expect(f.manager.runtimeCache.get("A")?.state).toBe("ready");
+        } else {
+            expect(release.mock.calls).toEqual([["A"], ["B"]]);
+            expect(b.teardown).toHaveBeenCalledOnce();
+            expect(f.manager.runtimeCache.has("B")).toBe(false);
+            expect(f.manager.activeLazyAppId).toBeUndefined();
+            expect(f.manager.runtimeCache.get("A")).toBe(replacement);
+        }
+    }
+);
