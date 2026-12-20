@@ -1692,3 +1692,40 @@ it("does not restore an already active main renderer", async () => {
     expect(reSetup).not.toHaveBeenCalled();
     expect(f.manager.isApplianceFocusPending).toBe(false);
 });
+
+it("ignores delayed eager focus and blur events after a newer Box focus", () => {
+    const f = fixture();
+    f.app("A");
+    f.app("B");
+    Object.assign(f.manager.windowManger, {
+        forceMaximized: true, lazySetupInMaximizedMode: false,
+        _appliancePlugin: {isViewRenderTransitioning: () => true},
+    });
+    f.attributes.focus = "B";
+    f.manager.boxManager.getFocusBox = vi.fn(() => ({id: "B"}));
+    f.manager.handleBoxFocus({appId: "A", source: "programmatic"});
+    f.manager.handleBoxBlurred({appId: "B"});
+    expect(f.attributes.focus).toBe("B");
+    f.manager.boxManager.getFocusBox = vi.fn(() => ({id: "A"}));
+    f.manager.handleBoxBlurred({appId: "B"});
+    expect(f.attributes.focus).toBe("B");
+    f.manager.handleBoxFocus({appId: "A", source: "programmatic"});
+    expect(f.attributes.focus).toBe("A");
+});
+
+it("preserves an eager target blurred during renderer recovery", () => {
+    const f = fixture();
+    f.app("A");
+    Object.assign(f.manager.windowManger, {
+        forceMaximized: true, lazySetupInMaximizedMode: false,
+        _appliancePlugin: {isViewRenderTransitioning: () => true},
+        isApplianceInteractionBlocked: () => true,
+    });
+    f.attributes.focus = "A";
+    f.manager.handleBoxBlurred({appId: "A"});
+    expect(f.attributes.focus).toBe("A");
+    expect(f.manager.boxManager.focusBox).toHaveBeenCalledWith({appId: "A"});
+    f.attributes.minimized = true;
+    f.manager.handleBoxBlurred({appId: "A"});
+    expect(f.attributes.focus).toBeUndefined();
+});

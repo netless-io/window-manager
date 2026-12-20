@@ -1508,6 +1508,13 @@ export class AppManager {
             }
             return;
         }
+        // Box events are delivered asynchronously by boxEmitter. A newer
+        // programmatic focus may already have changed the actual TeleBox.
+        if (
+            this.windowManger.forceMaximized &&
+            this.windowManger._appliancePlugin?.isViewRenderTransitioning &&
+            this.boxManager?.getFocusBox?.()?.id !== payload.appId
+        ) return;
         this.windowManger.beginApplianceWindowIntent?.(payload.appId);
         this.windowManger.safeSetAttributes({ focus: payload.appId });
         callbacks.emit("onBoxFocus", { appId: payload.appId });
@@ -1533,6 +1540,24 @@ export class AppManager {
         }
         const focus = this.attributes.focus;
         if (focus === payload.appId) {
+            if (
+                this.windowManger.forceMaximized &&
+                this.windowManger._appliancePlugin?.isViewRenderTransitioning &&
+                !this.attributes.minimized
+            ) {
+                // A delayed blur may follow a newer focus of either the same
+                // or another Box. Its committed focus must not be cleared.
+                if (this.boxManager?.getFocusBox?.()) return;
+                // While the renderer is restoring, content cannot change
+                // the focus. Explicit minimize/close still owns its path.
+                if (
+                    this.attributes.apps?.[focus] &&
+                    this.windowManger.isApplianceInteractionBlocked?.()
+                ) {
+                    this.boxManager?.focusBox({ appId: focus });
+                    return;
+                }
+            }
             if (this.pendingLazyBlurredAppId === payload.appId) {
                 this.pendingLazyBlurredAppId = undefined;
                 return;
