@@ -1236,7 +1236,9 @@ export class WindowManager
             this.Logger?.warn(`[WindowManager] addApp created while minimized, appId: ${appId}`);
             return appId;
         }
-        if (lazy) return appId;
+        // Module loading and App creation can outlive the lazy policy. If
+        // creation completed in eager mode, honor its setup/focus barrier.
+        if (lazy && this.lazySetupInMaximizedMode) return appId;
         const app = this.queryOne(appId);
         if (!app) return;
         const appManager = this.appManager;
