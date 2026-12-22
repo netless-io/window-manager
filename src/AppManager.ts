@@ -162,6 +162,7 @@ export class AppManager {
         {
             lastUsed: number;
             state: "setting-up" | "ready" | "tearing-down" | "pinned";
+            applianceReleaseIncomplete?: boolean;
         }
     >();
     private lruClock = 0;
@@ -336,12 +337,14 @@ export class AppManager {
 
     /** Activity changes never erase the latest focus intent. */
     public refreshLazyActivity(): void {
+        this.windowManger.refreshApplianceRenderIntents?.();
         this.activityRevision = (this.activityRevision ?? 0) + 1;
         for (const proxy of this.appProxies?.values() ?? []) {
             void proxy.emitAppActivityEvent?.();
         }
         if (!this.lazySetupEnabled) {
             this.reserveLazyZIndex(undefined);
+            this.reconcileEagerApplianceFocus();
             this.setupTaskQueue.resume();
             return;
         }
@@ -351,6 +354,14 @@ export class AppManager {
         }
         const desired = this.desiredLazyFocus;
         const focused = desired ? desired.focused : this.store.focus;
+        // Initial invalid room focus is not a usable lazy target. Let
+        // focusByAttributes choose the highest existing Box once all mount.
+        if (this.initialFocusRecoveryPending && focused &&
+            focused === this.initialFocusRecoverySource &&
+            !this.attributes.apps?.[focused]) {
+            this.setupTaskQueue.resume();
+            return;
+        }
         if (
             focused &&
             focused === this.failedSetupFocusAppId &&
@@ -385,6 +396,7 @@ export class AppManager {
         }
         this.desiredLazyFocus = intent;
         this.pendingLazyFocusAppId = intent.focused;
+        this.windowManger.refreshApplianceRenderIntents?.();
         this.reserveLazyZIndex(intent.focused);
         if (
             previous?.focused &&
@@ -419,6 +431,7 @@ export class AppManager {
         app: AppProxy,
         timeoutMs = this.addSetupWaitTimeout
     ): Promise<void> {
+        if (!this.lazySetupEnabled) return Promise.reject(new LazySetupWaitError("failed", appId));
         if (this.isAddedAppFocusCommitted(appId)) return Promise.resolve();
         const previous = this.pendingAddSetupWaiter;
         if (previous) {
@@ -557,19 +570,21 @@ export class AppManager {
                     }
                     throw error;
                 } finally {
-                    if (this.appProxies.get(appId) === appProxy) {
-                        this.settingUpApps.delete(appId);
-                    }
                     if (this.setupStartedAt?.get(appId) === startedAt) {
                         this.setupStartedAt?.delete(appId);
                     }
-                    this.lazyScheduler?.wake();
                 }
             },
             () => !this.lazySetupEnabled || this.canRunLazyTarget(appId)
         );
         this.settingUpApps.set(appId, promise);
-        promise.catch(() => undefined);
+        const clear = () => {
+            if (this.settingUpApps.get(appId) === promise) this.settingUpApps.delete(appId);
+            this.lazyScheduler?.wake();
+        };
+        // A queued setup owns its entry until it settles or is canceled,
+        // including early returns for a missing or already-ready proxy.
+        void promise.then(clear, clear);
         return promise;
     }
 
@@ -648,12 +663,13 @@ export class AppManager {
      * The currently visible app is never evicted here; the cache=1 hand-off
      * tears it down after the new app is ready (see `evictAfterFocusCommit`).
      */
-    private async evictBeforeSetup(appId: string): Promise<void> {
+    private async evictBeforeSetup(appId: string, isCurrent = () => true): Promise<void> {
         if (!this.lazySetupEnabled) return;
         const exclude = new Set<string>(
             [appId, this.store.focus].filter((id): id is string => Boolean(id))
         );
-        while (this.runtimeCacheSize() >= this.maxCachedApps) {
+        while (this.lazySetupEnabled && isCurrent() && this.runtimeCacheSize() >= this.maxCachedApps) {
+            this.excludeCurrentEvictionTargets(exclude);
             const candidate = this.pickRuntimeEvictionCandidate(exclude);
             if (!candidate) {
                 // Only no-teardown/pinned runtimes remain: they cannot be
@@ -665,22 +681,75 @@ export class AppManager {
                 break;
             }
             if (candidate === this.activeLazyAppId) break;
+            // Release can protect a newly selected App without removing it.
+            // Never retry the same candidate in this eviction pass.
+            exclude.add(candidate);
             await this.teardownRuntime(candidate);
         }
     }
 
+    private excludeCurrentEvictionTargets(exclude: Set<string>): void {
+        if (this.store.focus) exclude.add(this.store.focus);
+        const target = this.windowManger.getApplianceInteractionViewId?.() ??
+            this.pendingApplianceFocusViewId;
+        if (target) exclude.add(target);
+    }
+
     /** Evict LRU runtimes overflowing the cache once a new app became active. */
-    private async evictAfterFocusCommit(appId: string): Promise<void> {
+    private async evictAfterFocusCommit(appId: string, isCurrent = () => true): Promise<void> {
         if (!this.lazySetupEnabled) return;
         const exclude = new Set<string>(
             [appId, this.store.focus].filter((id): id is string => Boolean(id))
         );
-        while (this.runtimeCacheSize() > this.maxCachedApps) {
+        while (this.lazySetupEnabled && isCurrent() && this.runtimeCacheSize() > this.maxCachedApps) {
+            this.excludeCurrentEvictionTargets(exclude);
             const candidate = this.pickRuntimeEvictionCandidate(exclude);
             if (!candidate) break;
             if (candidate === this.activeLazyAppId) break;
+            exclude.add(candidate);
             await this.teardownRuntime(candidate);
         }
+    }
+
+    // Appliance recovery may use 10 + 20 + 40 + 80-second sync attempts.
+    // Bound optional plugin calls so they cannot indefinitely own the setup queue.
+    private async awaitApplianceLifecycle(
+        method: "forceTeardown" | "reSetup",
+        viewId: string
+    ): Promise<boolean> {
+        const appliance = this.windowManger._appliancePlugin;
+        const timeoutMs = method === "forceTeardown" ? 20_000 : 180_000;
+        let timer: ReturnType<typeof setTimeout> | undefined;
+        try {
+            return Boolean(
+                await Promise.race([
+                    Promise.resolve().then(() => appliance[method](viewId)),
+                    new Promise<boolean>(resolve => {
+                        timer = setTimeout(() => {
+                            this.Logger?.warn(
+                                `[WindowManager] Appliance ${method} timed out, viewId: ${viewId}`
+                            );
+                            resolve(false);
+                        }, timeoutMs);
+                    }),
+                ])
+            );
+        } catch (error) {
+            this.Logger?.warn(
+                `[WindowManager] Appliance ${method} failed, viewId: ${viewId}: ${error}`
+            );
+            return false;
+        } finally {
+            if (timer !== undefined) clearTimeout(timer);
+        }
+    }
+
+    private isRuntimeFocusProtected(appId: string): boolean {
+        return !this.attributes.minimized && (
+            this.store.focus === appId ||
+            (this.windowManger.getApplianceInteractionViewId?.() ??
+                this.pendingApplianceFocusViewId) === appId
+        );
     }
 
     /** Tear down one cached runtime through the serial queue. */
@@ -708,9 +777,45 @@ export class AppManager {
                 // the transition - and skip the teardown.
                 if (!this.lazySetupEnabled) return;
                 const appProxy = this.appProxies.get(appId);
+                if (
+                    this.runtimeCache.get(appId) !== entry ||
+                    appProxy !== proxy ||
+                    this.isRuntimeFocusProtected(appId)
+                ) {
+                    if (this.runtimeCache.get(appId) === entry) entry.state = "ready";
+                    this.windowManger.refreshApplianceRenderIntents?.();
+                    return;
+                }
+                let applianceReleaseIncomplete = false;
                 try {
                     // Slide already freezes on blur. Keep its setup scope,
                     // DOM and listeners until the proxy is actually destroyed.
+                    const appliance = this.windowManger._appliancePlugin;
+                    if (appliance?.forceTeardown) {
+                        const released = await this.awaitApplianceLifecycle("forceTeardown", appId);
+                        // A room mode change can supersede the async renderer release.
+                        if (
+                            !this.lazySetupEnabled ||
+                            this.appProxies.get(appId) !== appProxy ||
+                            this.runtimeCache.get(appId) !== entry
+                        ) {
+                            if (this.runtimeCache.get(appId) === entry) entry.state = "ready";
+                            this.windowManger.refreshApplianceRenderIntents?.();
+                            return;
+                        }
+                        // A minimized window retains the saved App focus,
+                        // but mainView owns the visible runtime. Only protect
+                        // a focus hand-off while Apps are actually visible.
+                        if (this.isRuntimeFocusProtected(appId)) {
+                            entry.state = "ready";
+                            this.windowManger.refreshApplianceRenderIntents?.();
+                            return;
+                        }
+                        if (!released) {
+                            applianceReleaseIncomplete = true;
+                            throw new Error(`Appliance renderer teardown incomplete: ${appId}`);
+                        }
+                    }
                     if (!this.retainsRuntimeAfterEviction(appId)) {
                         await appProxy?.teardown();
                     }
@@ -723,15 +828,18 @@ export class AppManager {
                         `[WindowManager] runtime teardown failed for ${appId}, pinning cache slot: ${error}`
                     );
                     const failed = this.runtimeCache.get(appId);
-                    if (failed) {
+                    if (failed === entry && this.appProxies.get(appId) === appProxy) {
                         failed.state = "pinned";
+                        failed.applianceReleaseIncomplete = applianceReleaseIncomplete;
                         failed.lastUsed = this.nextLru();
                     }
-                    this.settingUpApps.delete(appId);
                     return;
                 }
-                this.runtimeCache.delete(appId);
-                this.settingUpApps.delete(appId);
+                // App teardown is asynchronous too. A replacement proxy or a
+                // later setup request must retain its own bookkeeping.
+                if (this.runtimeCache.get(appId) === entry && this.appProxies.get(appId) === appProxy) {
+                    this.runtimeCache.delete(appId);
+                }
             }
         );
         (this.runtimeCleanups ??= new Map()).set(appId, cleanup);
@@ -766,6 +874,16 @@ export class AppManager {
         // running task can settle, but its continuation must become a no-op.
         this.lazyFocusGeneration += 1;
         this.activityRevision = (this.activityRevision ?? 0) + 1;
+        // The old lazy focus commit is no longer reachable in eager mode.
+        // End its API waiters without canceling the physical setup task.
+        const added = this.pendingAddSetupWaiter;
+        if (added) this.rejectAddSetupWaiter(added, new LazySetupWaitError("failed", added.appId));
+        const pending = this.pendingFocusCommit;
+        if (pending) {
+            this.pendingFocusCommit = undefined;
+            clearTimeout(pending.timer);
+            pending.resolve(false);
+        }
         for (const proxy of this.appProxies?.values() ?? []) void proxy.emitAppActivityEvent?.();
         this.setupTaskQueue.resume();
     }
@@ -871,25 +989,27 @@ export class AppManager {
     /** Drop the minimized cache, retaining initialized Slide runtimes. */
     private teardownAllRuntimeCaches(): Promise<void> {
         const revision = this.minimizedRevision;
-        const ids = Array.from(this.runtimeCache.keys()).filter(id => {
-            return this.runtimeCache.get(id)?.state === "ready";
-        });
         return this.setupTaskQueue.push(
-            `teardown-all:${ids.length}`,
+            `teardown-all:${revision}`,
             () => -1,
             async () => {
                 // Lazy mode may have been disabled while this batch was
                 // queued (forceMaximized cleared): eager keeps runtimes
                 // alive, so the whole batch becomes a no-op (bookkeeping
                 // was already dropped by the transition).
-                if (
-                    !this.lazySetupEnabled ||
-                    !this.attributes.minimized ||
-                    revision !== this.minimizedRevision
-                )
-                    return;
+                const isBatchCurrent = () =>
+                    this.lazySetupEnabled &&
+                    this.attributes.minimized &&
+                    revision === this.minimizedRevision;
+                if (!isBatchCurrent()) return;
+                // An earlier minimize batch can be awaiting release when
+                // this batch is enqueued. It may return entries to ready after
+                // invalidation. Capture candidates only after taking the queue.
+                const ids = Array.from(this.runtimeCache.keys()).filter(
+                    id => this.runtimeCache.get(id)?.state === "ready"
+                );
                 for (const id of ids) {
-                    if (!this.attributes.minimized || revision !== this.minimizedRevision) return;
+                    if (!isBatchCurrent()) return;
                     const entry = this.runtimeCache.get(id);
                     if (!entry || entry.state !== "ready") continue;
                     if (
@@ -900,7 +1020,34 @@ export class AppManager {
                     }
                     entry.state = "tearing-down";
                     const appProxy = this.appProxies.get(id);
+                    let applianceReleaseIncomplete = false;
                     try {
+                        const appliance = this.windowManger._appliancePlugin;
+                        if (appliance?.forceTeardown) {
+                            const released = await this.awaitApplianceLifecycle(
+                                "forceTeardown",
+                                id
+                            );
+                            if (!isBatchCurrent()) {
+                                if (this.runtimeCache.get(id) === entry) entry.state = "ready";
+                                this.windowManger.refreshApplianceRenderIntents?.();
+                                return;
+                            }
+                            // Closing or replacing one App invalidates only
+                            // its release, not the rest of the minimized cache.
+                            if (
+                                this.appProxies.get(id) !== appProxy ||
+                                this.runtimeCache.get(id) !== entry
+                            ) {
+                                if (this.runtimeCache.get(id) === entry) entry.state = "ready";
+                                this.windowManger.refreshApplianceRenderIntents?.();
+                                continue;
+                            }
+                            if (!released) {
+                                applianceReleaseIncomplete = true;
+                                throw new Error(`Appliance renderer teardown incomplete: ${id}`);
+                            }
+                        }
                         if (!this.retainsRuntimeAfterEviction(id)) {
                             await appProxy?.teardown();
                         }
@@ -912,18 +1059,19 @@ export class AppManager {
                             `[WindowManager] runtime teardown failed for ${id}, pinning cache slot: ${error}`
                         );
                         const failed = this.runtimeCache.get(id);
-                        if (failed) {
+                        if (failed === entry && this.appProxies.get(id) === appProxy) {
                             failed.state = "pinned";
+                            failed.applianceReleaseIncomplete = applianceReleaseIncomplete;
                             failed.lastUsed = this.nextLru();
                         }
-                        this.settingUpApps.delete(id);
                         continue;
                     }
-                    this.runtimeCache.delete(id);
-                    this.settingUpApps.delete(id);
-                    if (revision !== this.minimizedRevision || !this.attributes.minimized) return;
+                    if (this.runtimeCache.get(id) === entry && this.appProxies.get(id) === appProxy) {
+                        this.runtimeCache.delete(id);
+                    }
+                    if (!isBatchCurrent()) return;
                 }
-                this.activeLazyAppId = undefined;
+                if (isBatchCurrent()) this.activeLazyAppId = undefined;
             }
         );
     }
@@ -1183,6 +1331,48 @@ export class AppManager {
         this.mainViewProxy.polling = b;
     }
 
+    /** A lazy focus can be pending before the shared focus attribute changes. */
+    public get pendingApplianceFocusViewId(): string | undefined {
+        if (!this.lazySetupEnabled || this.attributes.minimized) return undefined;
+        return (
+            this.pendingLazyFocusAppId ??
+            this.preparingLazyFocusAppId ??
+            this.pendingFocusCommit?.appId
+        );
+    }
+
+    public get committedApplianceFocusViewId(): string | undefined {
+        return this.activeLazyAppId;
+    }
+
+    /** A read-only initial-focus recovery commits locally without writing room attributes. */
+    public get localApplianceFocusViewId(): string | undefined {
+        const intent = this.desiredLazyFocus;
+        const appId = intent?.focused;
+        if (
+            this.lazySetupEnabled &&
+            !this.attributes.minimized &&
+            intent?.localOnly &&
+            intent.previous === this.store.focus &&
+            appId &&
+            appId === this.activeLazyAppId &&
+            this.attributes.apps?.[appId] &&
+            this.appProxies.get(appId) &&
+            !this.appProxies.get(appId)?.isDestroyed
+        )
+            return appId;
+        return undefined;
+    }
+
+    private pendingMainApplianceRestore?: Promise<boolean>;
+
+    public get isApplianceFocusPending(): boolean {
+        const pending = this.pendingApplianceFocusViewId;
+        return Boolean(
+            this.pendingMainApplianceRestore || (pending && pending !== this.activeLazyAppId)
+        );
+    }
+
     public get focusApp() {
         if (this.store.focus) {
             return this.appProxies.get(this.store.focus);
@@ -1240,25 +1430,16 @@ export class AppManager {
         this.addAppCloseListener();
         this.addBoxesStatusChangeListener();
         this.refresher.add("maximized", () => {
-            return autorun(() => {
-                const maximized = this.attributes.maximized;
-                if (!maximized && this.windowManger.forceMaximized) {
-                    this.Logger?.warn(
-                        "[WindowManager] ignored remote normal state while forceMaximized is enabled"
-                    );
-                    if (this.windowManger.canOperate) {
-                        this.windowManger.safeSetAttributes({ maximized: true });
-                    }
-                    this.boxManager?.setMaximized(true);
-                    return;
-                }
-                this.boxManager?.setMaximized(Boolean(maximized));
-                this.refreshLazyActivity();
-            });
+            return autorun(() => this.handleObservedMaximized());
         });
         this.refresher.add("minimized", () => {
+            // The SDK may replace the attributes root for unrelated writes.
+            // Only a real minimized change should restart renderer recovery.
+            let previous: boolean | undefined;
             return autorun(() => {
-                const minimized = this.attributes.minimized;
+                const minimized = Boolean(this.attributes.minimized);
+                if (minimized === previous) return;
+                previous = minimized;
                 this.onMinimized(minimized);
             });
         });
@@ -1276,7 +1457,7 @@ export class AppManager {
         });
         this.refresher.add("forceMaximized", () => {
             return autorun(() => {
-                this.windowManger.applyForceMaximized(this.attributes.forceMaximized === true);
+                this.reconcileRoomForcePolicy();
             });
         });
         this.refresher.add("registeredChange", () => {
@@ -1375,6 +1556,14 @@ export class AppManager {
             }
             return;
         }
+        // Box events are delivered asynchronously by boxEmitter. A newer
+        // programmatic focus may already have changed the actual TeleBox.
+        if (
+            this.windowManger.forceMaximized &&
+            this.windowManger._appliancePlugin?.isViewRenderTransitioning &&
+            this.boxManager?.getFocusBox?.()?.id !== payload.appId
+        ) return;
+        this.windowManger.beginApplianceWindowIntent?.(payload.appId);
         this.windowManger.safeSetAttributes({ focus: payload.appId });
         callbacks.emit("onBoxFocus", { appId: payload.appId });
         if (this.pendingLazyFocusAppId === payload.appId) {
@@ -1399,6 +1588,24 @@ export class AppManager {
         }
         const focus = this.attributes.focus;
         if (focus === payload.appId) {
+            if (
+                this.windowManger.forceMaximized &&
+                this.windowManger._appliancePlugin?.isViewRenderTransitioning &&
+                !this.attributes.minimized
+            ) {
+                // A delayed blur may follow a newer focus of either the same
+                // or another Box. Its committed focus must not be cleared.
+                if (this.boxManager?.getFocusBox?.()) return;
+                // While the renderer is restoring, content cannot change
+                // the focus. Explicit minimize/close still owns its path.
+                if (
+                    this.attributes.apps?.[focus] &&
+                    this.windowManger.isApplianceInteractionBlocked?.()
+                ) {
+                    this.boxManager?.focusBox({ appId: focus });
+                    return;
+                }
+            }
             if (this.pendingLazyBlurredAppId === payload.appId) {
                 this.pendingLazyBlurredAppId = undefined;
                 return;
@@ -1540,7 +1747,12 @@ export class AppManager {
         if (this.failedSetupFocusAppId && this.failedSetupFocusAppId !== focused)
             this.failedSetupFocusAppId = undefined;
         const pending = this.pendingFocusCommit;
-        if (pending && pending.appId !== focused && !localFeedback && this._prevFocused !== focused) {
+        if (
+            pending &&
+            pending.appId !== focused &&
+            !localFeedback &&
+            this._prevFocused !== focused
+        ) {
             // The authoritative Attribute moved elsewhere (for example a
             // remote teacher superseded this local focusApp request). End the
             // waiter immediately instead of holding Native callers until the
@@ -1551,7 +1763,13 @@ export class AppManager {
         }
         if (this._prevFocused !== focused) {
             const previous = this._prevFocused;
-            if (this.lazySetupEnabled) {
+            const recoveringInitialFocus =
+                this.initialFocusRecoveryPending && focused !== undefined &&
+                focused === this.initialFocusRecoverySource &&
+                !this.attributes.apps?.[focused];
+            const hasLocalRecovery =
+                this.desiredLazyFocus?.localOnly && this.desiredLazyFocus.previous === focused;
+            if (this.lazySetupEnabled && !recoveringInitialFocus && !hasLocalRecovery) {
                 // Attributes changes are also a focus request source
                 // (manager.focusApp(), remote sync, reconnect). Record the
                 // desired target before any queued blur can run, regardless
@@ -1564,10 +1782,12 @@ export class AppManager {
                 if (previous && !localFeedback)
                     void this.appProxies.get(previous)?.emitAppFocusEvent(false);
             }
+            this.windowManger.refreshApplianceRenderIntents?.();
             callbacks.emit("focusedChange", focused);
             internalEmitter.emit("focusedChange", { focused, prev: previous });
             this._prevFocused = focused;
             if (this.lazySetupEnabled) {
+                if (recoveringInitialFocus || hasLocalRecovery) return;
                 const generation = ++this.lazyFocusGeneration;
                 this.scheduleLazyIntent({
                     previous: localFeedback ? undefined : previous,
@@ -1640,7 +1860,8 @@ export class AppManager {
      * otherwise the app could never be enqueued again.
      */
     private cancelQueuedSetup(appId: string): void {
-        if (this.setupTaskQueue?.cancel(`setup:${appId}`)) {
+        const setup = this.settingUpApps.get(appId);
+        if (this.setupTaskQueue?.cancel(`setup:${appId}`) && this.settingUpApps.get(appId) === setup) {
             this.settingUpApps.delete(appId);
         }
     }
@@ -1735,7 +1956,7 @@ export class AppManager {
                     failed = true;
                     return;
                 }
-                await this.evictBeforeSetup(focused);
+                await this.evictBeforeSetup(focused, valid);
                 if (!valid() || !targetAlive()) return;
                 if (!proxy.isSetup) {
                     try {
@@ -1777,6 +1998,7 @@ export class AppManager {
             if (valid()) {
                 this.pendingLazyFocusAppId = undefined;
                 this.pendingLazyBlurredAppId = undefined;
+                this.windowManger.refreshApplianceRenderIntents?.();
                 if (
                     failed &&
                     focused &&
@@ -1885,7 +2107,7 @@ export class AppManager {
             // here; cache=1 defers its teardown until after focus commit),
             // then initialize only if needed. A Slide evicted from the LRU
             // still has a valid runtime and only needs cache registration.
-            await this.evictBeforeSetup(focused);
+            await this.evictBeforeSetup(focused, valid);
             if (!valid() || this.appProxies.get(focused) !== appProxy) return false;
             if (appProxy.isSetup) {
                 this.touchRuntime(focused);
@@ -1928,20 +2150,36 @@ export class AppManager {
             // Descriptor reconciliation can revisit the unchanged focus while
             // another client is closing Apps. Do not enqueue an obsolete Room
             // scene again; it may arrive after this App's scene was deleted.
-            if (
-                this.windowManger.canOperate &&
-                (publishZIndex || this.activeLazyAppId !== focused)
-            )
+            if (this.windowManger.canOperate && (publishZIndex || this.activeLazyAppId !== focused))
                 appProxy.setScenePath?.();
         }
         if (!valid()) return false;
+        const appliance = this.windowManger._appliancePlugin;
+        if (!setupFailed && appProxy.view?.divElement && appliance?.reSetup) {
+            const ready = await this.awaitApplianceLifecycle("reSetup", focused);
+            if (!valid()) return false;
+            if (!ready)
+                this.Logger?.warn(
+                    `[WindowManager] Appliance View restore incomplete, appId: ${focused}`
+                );
+            else {
+                // A successful renderer restore proves this kind of pinned
+                // runtime can participate in subsequent eviction again.
+                const entry = this.runtimeCache.get(focused);
+                if (entry?.state === "pinned" && entry.applianceReleaseIncomplete) {
+                    entry.state = "ready";
+                    entry.applianceReleaseIncomplete = undefined;
+                }
+            }
+        }
         this.commitLazyBoxFocus(focused, appProxy, publishZIndex);
+        this.windowManger.refreshApplianceRenderIntents?.();
         if (!setupFailed) this.touchRuntime(focused);
         this.settlePendingFocusCommit(focused, this.store.focus === focused, generation);
         if (setupFailed) return true;
         await appRegister.notifyApp(appProxy.kind, "focus", { appId: focused });
         if (!valid()) return false;
-        await this.evictAfterFocusCommit(focused);
+        await this.evictAfterFocusCommit(focused, valid);
         return true;
     }
 
@@ -1971,6 +2209,7 @@ export class AppManager {
         this.activeLazyAppId = focused;
         if (this.pendingLazyZIndex?.appId === focused) this.pendingLazyZIndex = undefined;
         if (this.preparingLazyFocusAppId === focused) this.preparingLazyFocusAppId = undefined;
+        this.windowManger.refreshApplianceRenderIntents?.();
     }
 
     private restoreFocusAfterLazySetupFailure(
@@ -2081,6 +2320,7 @@ export class AppManager {
             const timer = setTimeout(() => {
                 if (this.pendingFocusCommit === request) {
                     this.pendingFocusCommit = undefined;
+                    this.windowManger.refreshApplianceRenderIntents?.();
                     this.Logger?.warn(
                         `[WindowManager] focus commit timeout, appId: ${appId}, generation: ${request.generation}`
                     );
@@ -2125,6 +2365,7 @@ export class AppManager {
         pending.resolve(
             committed && (pending.deadline === undefined || Date.now() < pending.deadline)
         );
+        this.windowManger.refreshApplianceRenderIntents?.();
     }
 
     public attributesUpdateCallback = debounce(
@@ -2258,8 +2499,86 @@ export class AppManager {
         });
     };
 
+    /** SDK attributes may be replaced in one update. Observe the shared
+     * force policy before enforcing a maximized/minimized state so the old
+     * local policy cannot overwrite an already-authorized normal state. */
+    private reconcileRoomForcePolicy(): boolean {
+        const force = this.attributes.forceMaximized === true;
+        if (this.windowManger.forceMaximized !== force)
+            this.windowManger.applyForceMaximized?.(force);
+        return force;
+    }
+
+    private handleObservedMaximized(): void {
+        const force = this.reconcileRoomForcePolicy();
+        const maximized = this.attributes.maximized;
+        if (!maximized && force) {
+            this.Logger?.warn(
+                "[WindowManager] ignored remote normal state while forceMaximized is enabled"
+            );
+            if (this.windowManger.canOperate)
+                this.windowManger.safeSetAttributes({ maximized: true });
+            this.boxManager?.setMaximized(true);
+            return;
+        }
+        this.boxManager?.setMaximized(Boolean(maximized));
+        this.refreshLazyActivity();
+    }
+
+    /** TeleBox may select its top Box when an eager window is restored.
+     * A delayed restore (especially after background suspension) must not
+     * replace the current authoritative annotation target. */
+    private reconcileEagerApplianceFocus(): void {
+        const box = this.boxManager;
+        if (
+            this.destroyed ||
+            this.lazySetupEnabled ||
+            !this.windowManger.forceMaximized ||
+            !this.windowManger._appliancePlugin?.isViewRenderTransitioning ||
+            this.attributes.minimized ||
+            !this.attributes.maximized ||
+            box?.boxState !== "maximized" ||
+            (typeof document !== "undefined" && document.visibilityState === "hidden")
+        ) return;
+        const target =
+            this.windowManger.getApplianceInteractionViewId?.() ?? this.store.focus;
+        if (
+            !target ||
+            target === "mainView" ||
+            !this.attributes.apps?.[target] ||
+            !box.getBox(target) ||
+            box.getFocusBox()?.id === target
+        ) return;
+        box.focusBox({ appId: target });
+        this.windowManger.refreshApplianceRenderIntents?.();
+    }
+
     private onMinimized = (minimized: boolean | undefined) => {
+        this.reconcileRoomForcePolicy();
         this.minimizedRevision = (this.minimizedRevision ?? 0) + 1;
+        const restoreRevision = this.minimizedRevision;
+        this.pendingMainApplianceRestore = undefined;
+        const appliance = this.windowManger._appliancePlugin;
+        if (minimized === true && this.windowManger.forceMaximized && appliance?.reSetup) {
+            // Publish the main View intent before blurring the App. The two
+            // renderers may transition independently; the input barrier remains
+            // until mainView has completed restoration.
+            this.windowManger.refreshApplianceRenderIntents?.();
+            if (appliance.isViewRenderTransitioning?.("mainView") !== false) {
+                const restored = this.awaitApplianceLifecycle("reSetup", "mainView");
+                this.pendingMainApplianceRestore = restored;
+                const settled = () => {
+                    if (
+                        restoreRevision !== this.minimizedRevision ||
+                        this.pendingMainApplianceRestore !== restored
+                    )
+                        return;
+                    this.pendingMainApplianceRestore = undefined;
+                    this.windowManger.refreshApplianceRenderIntents?.();
+                };
+                void restored.then(settled, settled);
+            }
+        }
         if (!minimized && this.windowManger.forceMaximized && !this.attributes.maximized) {
             this.Logger?.warn(
                 "[WindowManager] ignored remote unminimize to normal while forceMaximized is enabled"
@@ -2291,7 +2610,17 @@ export class AppManager {
                 this.boxManager?.setMinimized(Boolean(minimized));
             } else {
                 setTimeout(() => {
-                    this.boxManager?.setMinimized(Boolean(minimized));
+                    // A suspended page can receive multiple room updates
+                    // before these eager timers run again.
+                    if (
+                        this.destroyed ||
+                        this.lazySetupEnabled ||
+                        restoreRevision !== this.minimizedRevision
+                    ) return;
+                    const latest = Boolean(this.attributes.minimized);
+                    if (this.boxManager?.minimized !== latest)
+                        this.boxManager?.setMinimized(latest);
+                    this.reconcileEagerApplianceFocus();
                 }, 0);
             }
         }
@@ -2702,7 +3031,9 @@ export class AppManager {
                 appIds.length === this.initialFocusRecoveryAppIds.size &&
                 appIds.every(id => this.initialFocusRecoveryAppIds.has(id)) &&
                 focusAppId === this.initialFocusRecoverySource &&
-                !this.desiredLazyFocus?.focused
+                (!this.desiredLazyFocus?.focused ||
+                    (!this.desiredLazyFocus.commitAfterSetup &&
+                        this.desiredLazyFocus.focused === focusAppId))
             ) {
                 const target = appIds.sort((a, b) => {
                     const left = Number(apps[a]?.state?.zIndex) || 0;

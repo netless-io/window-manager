@@ -256,6 +256,46 @@ describe("WindowManager", () => {
         await expect(add).resolves.toBe("app-1");
     });
 
+    it.each([true, false])("rechecks eager setup and focus after lazy mode exits during creation (focused=%s)", async committed => {
+        const wm = new WindowManager({ kind: "WindowManager", displayer });
+        let finishCreation!: (id: string) => void;
+        let finishSetup!: () => void;
+        const setup = new Promise<void>(resolve => { finishSetup = resolve; });
+        const enqueueAppSetup = vi.fn(() => setup);
+        const app = { ensureSetup: vi.fn() };
+        wm.appManager = { appProxies: new Map([["app-1", app]]), store: { focus: "app-1" }, enqueueAppSetup } as any;
+        wm.boxManager = { boxIsFocus: vi.fn(() => committed) } as any;
+        (wm as any)._lazySetupInMaximizedMode = true;
+        vi.spyOn(wm as any, "_addApp").mockReturnValue(new Promise(resolve => { finishCreation = resolve; }));
+        let settled = false;
+        const add = wm.addApp({ kind: "Presentation" }).then(id => { settled = true; return id; });
+        await Promise.resolve();
+        (wm as any)._lazySetupInMaximizedMode = false;
+        finishCreation("app-1");
+        for (let i = 0; i < 10; i++) await Promise.resolve();
+        expect(enqueueAppSetup).toHaveBeenCalledWith("app-1");
+        expect(settled).toBe(false);
+        finishSetup();
+        await expect(add).resolves.toBe(committed ? "app-1" : undefined);
+        expect(enqueueAppSetup).toHaveBeenCalledOnce();
+    });
+
+    it("preserves minimized creation after the lazy policy exits", async () => {
+        const wm = new WindowManager({ kind: "WindowManager", displayer });
+        const enqueueAppSetup = vi.fn();
+        wm.appManager = { appProxies: new Map(), enqueueAppSetup } as any;
+        wm.boxManager = { minimized: false } as any;
+        (wm as any)._lazySetupInMaximizedMode = true;
+        let finish!: (id: string) => void;
+        vi.spyOn(wm as any, "_addApp").mockReturnValue(new Promise(resolve => { finish = resolve; }));
+        const add = wm.addApp({ kind: "Presentation" });
+        (wm as any)._lazySetupInMaximizedMode = false;
+        (wm.boxManager as any).minimized = true;
+        finish("app-1");
+        await expect(add).resolves.toBe("app-1");
+        expect(enqueueAppSetup).not.toHaveBeenCalled();
+    });
+
     it("returns an id while minimized without waiting for setup", async () => {
         const wm = new WindowManager({ kind: "WindowManager", displayer });
         const app = { waitForSetup: vi.fn() };
