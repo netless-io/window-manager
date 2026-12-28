@@ -5,6 +5,7 @@ import { Events } from "../src/constants";
 import { AttributesDelegate } from "../src/AttributesDelegate";
 import { isRoom, ScenePathType } from "white-web-sdk";
 import { WindowManager } from "../src/index";
+import { callbacks } from "../src/callback";
 
 vi.mock("white-web-sdk", async () => ({
     ...(await import("../__mocks__/white-web-sdk")),
@@ -100,6 +101,41 @@ function fixture(setup = false, cached = false, lazy = true) {
     manager.appProxies.set(proxy.id, proxy);
     return { manager, proxy };
 }
+
+it.each([false, true])("shared close publishes its intent before removing attributes; proxy=%s", async proxyExists => {
+    const { manager } = fixture(proxyExists, false);
+    if (!proxyExists) manager.appProxies.clear();
+    let descriptorDuringClose;
+    const listener = vi.fn(({ appId }: { appId: string }) => {
+        descriptorDuringClose = manager.attributes.apps[appId];
+        // The close flow must not wait for a subscriber's asynchronous work.
+        return new Promise<void>(() => undefined);
+    });
+    const off = callbacks.on("onAppStorageDelete", listener);
+    try {
+        await Promise.all([manager.closeApp("app-1"), manager.closeApp("app-1")]);
+        expect(listener).toHaveBeenCalledTimes(1);
+        expect(listener).toHaveBeenCalledWith({ appId: "app-1" });
+        expect(descriptorDuringClose).toBeDefined();
+        expect(manager.attributes.apps["app-1"]).toBeUndefined();
+    } finally {
+        off();
+    }
+});
+
+it("local-only disposal and closing an unknown App publish no storage deletion intent", async () => {
+    const { manager } = fixture(true, true);
+    const listener = vi.fn();
+    const off = callbacks.on("onAppStorageDelete", listener);
+    try {
+        await manager.closeApp("app-1", false);
+        await manager.closeApp("unknown");
+        expect(listener).not.toHaveBeenCalled();
+        expect(manager.attributes.apps["app-1"]).toBeDefined();
+    } finally {
+        off();
+    }
+});
 
 it.each([
     [true, true, true],

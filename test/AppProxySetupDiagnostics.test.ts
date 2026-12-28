@@ -829,6 +829,7 @@ describe("AppProxy setup diagnostics", () => {
         proxy.setupRunGeneration = 0;
         proxy.store = { cleanAppAttributes: vi.fn() };
         proxy.boxManager = { closeBox: vi.fn() };
+        proxy.manager.notifyAppStorageDelete = vi.fn().mockResolvedValue(undefined);
         proxy.manager.closeApp = vi.fn(() => proxy.destroy(true, true, false));
         let finishDestroy!: () => void;
         proxy.appEmitter.emit.mockImplementationOnce(

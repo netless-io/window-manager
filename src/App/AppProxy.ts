@@ -1383,6 +1383,7 @@ export class AppProxy implements PageRemoveService {
             this.boxManager?.closeBox(this.id, skipUpdate);
         }
         if (cleanAttrs) {
+            await this.manager.notifyAppStorageDelete(this.id);
             const successor = closeFocus?.wasFocused
                 ? this.manager.getCloseSuccessor(this.id)
                 : undefined;

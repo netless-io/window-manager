@@ -2815,6 +2815,19 @@ export class AppManager {
         return closing;
     }
 
+    public async notifyAppStorageDelete(appId: string): Promise<void> {
+        if (this.destroyed || !this.canOperate || !this.attributes.apps?.[appId]) return;
+        void callbacks.emit("onAppStorageDelete", { appId }).catch(error => {
+            this.Logger?.error(
+                `[WindowManager] App storage delete listener failed, appId: ${appId}: ${error}`
+            );
+        });
+        // Emittery starts listeners in its next microtask. Let them submit
+        // their writes before the descriptor changes, without delaying close
+        // for promises a listener happens to return.
+        await Promise.resolve();
+    }
+
     private async finishCloseApp(appId: string, needClose: boolean, boxAlreadyRemoved: boolean) {
         this.pendingAppIds.delete(appId);
         const appProxy = this.appProxies.get(appId);
@@ -2828,6 +2841,7 @@ export class AppManager {
             const app = this.attributes.apps?.[appId];
             if (needClose && app) {
                 this.notifyAppDestroyed(appId);
+                await this.notifyAppStorageDelete(appId);
                 const successor = close?.wasFocused ? this.getCloseSuccessor(appId) : undefined;
                 this.store.cleanAppAttributes(appId, Boolean(successor));
                 if (app.options?.scenePath) {

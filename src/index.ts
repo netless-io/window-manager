@@ -365,6 +365,7 @@ export class WindowManager
 
     public readonly?: boolean;
     public emitter: Emittery<PublicEvent> = callbacks;
+    public readonly supportsAppStorageDeleteEvent = true;
     private _unifiedPageControl = new UnifiedPageControlTracker();
     public appManager?: AppManager;
     public cursorManager?: CursorManager;
