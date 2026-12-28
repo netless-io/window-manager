@@ -123,6 +123,27 @@ it.each([false, true])("shared close publishes its intent before removing attrib
     }
 });
 
+it("a restored lazy descriptor has a fresh close operation even without an AppProxy", async () => {
+    const { manager } = fixture();
+    manager.appProxies.clear();
+    const descriptor = manager.attributes.apps["app-1"];
+    const listener = vi.fn();
+    const off = callbacks.on("onAppStorageDelete", listener);
+    try {
+        await Promise.all([manager.closeApp("app-1"), manager.closeApp("app-1")]);
+        expect(listener).toHaveBeenCalledTimes(1);
+        expect(manager.attributes.apps["app-1"]).toBeUndefined();
+
+        manager.attributes.apps["app-1"] = descriptor;
+        await Promise.all([manager.closeApp("app-1"), manager.closeApp("app-1")]);
+        expect(listener).toHaveBeenCalledTimes(2);
+        expect(listener).toHaveBeenLastCalledWith({ appId: "app-1" });
+        expect(manager.attributes.apps["app-1"]).toBeUndefined();
+    } finally {
+        off();
+    }
+});
+
 it("local-only disposal and closing an unknown App publish no storage deletion intent", async () => {
     const { manager } = fixture(true, true);
     const listener = vi.fn();
