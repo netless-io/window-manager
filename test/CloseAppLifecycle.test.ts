@@ -301,24 +301,32 @@ async function closeWhileLosingWriteAccess(lazy: boolean) {
 
 it.each([true, false])("restores a committed close's focus when writable again; lazy=%s", async lazy => {
     const manager = await closeWhileLosingWriteAccess(lazy);
+    const schedule = vi.spyOn(manager, "requestFocusAndWait").mockResolvedValue(false);
     manager.restoreCloseFocus();
     expect(manager.attributes.focus).toBe("app-1");
     manager.windowManger.canOperate = true;
     manager.restoreCloseFocus();
+    if (lazy) {
+        expect(schedule).toHaveBeenCalledOnce();
+        expect(schedule).toHaveBeenCalledWith("app-2", expect.any(Function));
+        expect(manager.attributes.focus).toBe("app-1");
+        return;
+    }
     expect(manager.attributes.focus).toBe("app-2");
     expect(manager.pendingCloseFocus).toBeUndefined();
 });
 
 it("recalculates the recovery target after another App closes", async () => {
     const manager = await closeWhileLosingWriteAccess(true);
+    const schedule = vi.spyOn(manager, "requestFocusAndWait").mockResolvedValue(true);
     manager.windowManger.canOperate = true;
     await manager.closeApp("app-2");
     manager.restoreCloseFocus();
-    expect(manager.attributes.focus).toBe("app-3");
+    expect(schedule).toHaveBeenCalledWith("app-3", expect.any(Function));
 });
 
 it("can retry a stale focus repair if the SDK write throws", async () => {
-    const manager = await closeWhileLosingWriteAccess(true);
+    const manager = await closeWhileLosingWriteAccess(false);
     manager.windowManger.canOperate = true;
     vi.spyOn(manager.store, "setAppFocus").mockImplementationOnce(() => {
         throw new Error("focus write refused");

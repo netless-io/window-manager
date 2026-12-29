@@ -1051,7 +1051,7 @@ it("abandons an in-flight close handoff if the source descriptor is restored", a
     expect(f.manager.pendingFocusCommit).toBeUndefined();
 });
 
-async function startCloseHandoffWithHeldSetup() {
+async function startCloseHandoffWithHeldSetup(loseWriteAccess = true) {
     const f = fixture(true);
     const setup = deferred();
     const apps = f.attributes.apps as Record<string, unknown>;
@@ -1078,9 +1078,71 @@ async function startCloseHandoffWithHeldSetup() {
         f.manager.windowManger.canOperate = writable;
         f.manager.displayerWritableListener(!writable);
     };
-    setWritable(false);
-    return { ...f, setup, apps, closing, setWritable };
+    if (loseWriteAccess) setWritable(false);
+    return { ...f, setup, apps, closing, setWritable, next };
 }
+
+it.each(["timeout", "new focus", "restored App"])(
+    "a writable close watchdog cannot publish the unready successor after %s",
+    async next => {
+        const f = await startCloseHandoffWithHeldSetup(false);
+        vi.advanceTimersByTime(30_001);
+        await f.closing;
+        expect(f.attributes.focus).toBe("A");
+        expect(f.next.isSetup).toBe(false);
+        expect(f.manager.boxManager.focusBox).not.toHaveBeenCalled();
+        expect(f.manager.pendingCloseFocus).toBeUndefined();
+
+        if (next === "new focus") {
+            Object.assign(f.app("C"), { isSetup: true });
+            f.manager.boxManager.getBox.mockImplementation((id: string) => ({ id, zIndex: 100 }));
+            f.focus("C");
+        } else if (next === "restored App") {
+            f.apps.A = { kind: "Restored" };
+        }
+        f.setup.resolve();
+        await flush();
+        expect(f.attributes.focus).toBe(next === "new focus" ? "C" : "A");
+        expect(f.manager.boxManager.focusBox).not.toHaveBeenCalledWith({ appId: "B" });
+    }
+);
+
+it("resumes a read-only close watchdog through lazy setup after recovering write access", async () => {
+    const f = await startCloseHandoffWithHeldSetup();
+    vi.advanceTimersByTime(30_001);
+    await f.closing;
+    f.setWritable(true);
+    await flush();
+    expect(f.attributes.focus).toBe("A");
+    expect(f.next.isSetup).toBe(false);
+    expect(f.manager.boxManager.focusBox).not.toHaveBeenCalled();
+    f.setup.resolve();
+    await flush();
+    expect(f.attributes.focus).toBe("B");
+    expect(f.manager.boxManager.focusBox).toHaveBeenCalledWith({ appId: "B" });
+});
+
+it.each(["new focus", "restored App"])(
+    "cancels a writable recovery still waiting for setup after a %s",
+    async next => {
+        const f = await startCloseHandoffWithHeldSetup();
+        vi.advanceTimersByTime(30_001);
+        await f.closing;
+        f.setWritable(true);
+        await flush();
+        if (next === "new focus") {
+            Object.assign(f.app("C"), { isSetup: true });
+            f.focus("C");
+        } else {
+            f.apps.A = { kind: "Restored" };
+        }
+        f.setup.resolve();
+        await flush();
+        expect(f.attributes.focus).toBe(next === "new focus" ? "C" : "A");
+        expect(f.manager.boxManager.focusBox).not.toHaveBeenCalledWith({ appId: "B" });
+        expect(f.manager.pendingCloseFocus).toBeUndefined();
+    }
+);
 
 it.each(["setup", "watchdog", "writable feedback"])(
     "recovers the close handoff interrupted by loss of write access via %s",

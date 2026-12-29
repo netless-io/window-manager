@@ -181,7 +181,7 @@ export class AppManager {
     private settingUpApps = new Map<string, Promise<void>>();
     private closingAppPromises = new Map<string, Promise<void>>();
     private closingAppOperations = new Map<string, SharedAppClose>();
-    private pendingCloseFocus?: { appId: string; generation: number };
+    private pendingCloseFocus?: { appId: string; generation: number; recovering?: boolean };
     // Mark apps as soon as their creation task is queued. appStatus is set only
     // when the queue starts a task, which is too late to prevent duplicate tasks
     // during slow module loading.
@@ -987,14 +987,19 @@ export class AppManager {
             ? this.requestFocusAndWait(successor, canCommitCloseHandoff)
             : this.windowManger.focusApp(successor);
         return focus.then(committed => {
-            if (committed || !canCommitCloseHandoff?.()) return;
-            // Only the closing operation's own handoff may yield to its
-            // recovery. A later user or room intent keeps precedence.
+            // A watchdog can settle while setup is still pending. Only a
+            // write interruption can defer the close to a writable callback.
+            if (
+                committed ||
+                !canCommitCloseHandoff?.() ||
+                this.canOperate ||
+                this.pendingCloseFocus?.appId === closingId
+            )
+                return;
             const generation = this.desiredLazyFocus?.canCommitCloseHandoff === canCommitCloseHandoff
                 ? this.lazyFocusGeneration
                 : close.generation;
             this.deferCloseFocus(closingId, generation);
-            this.restoreCloseFocus();
         });
     }
 
@@ -1004,6 +1009,7 @@ export class AppManager {
             this.lazySetupEnabled &&
             this.lazyFocusGeneration > generation &&
             intent &&
+            intent.canCommitCloseHandoff?.() !== false &&
             (intent.focused === undefined ||
                 (intent.focused !== closingId &&
                     this.attributes.apps?.[intent.focused] &&
@@ -1024,18 +1030,37 @@ export class AppManager {
 
     private restoreCloseFocus(): void {
         const pending = this.pendingCloseFocus;
-        if (!pending || this.destroyed || !this.canOperate) return;
-        this.pendingCloseFocus = undefined;
+        if (!pending || pending.recovering || this.destroyed || !this.canOperate) return;
         const { appId, generation } = pending;
-        if (
-            this.store.focus !== appId ||
-            this.attributes.apps?.[appId] ||
-            this.hasNewerCloseFocusIntent(appId, generation)
-        )
+        const ownsStaleFocus = () =>
+            !this.destroyed &&
+            this.pendingCloseFocus === pending &&
+            this.store.focus === appId &&
+            !this.attributes.apps?.[appId];
+        if (!ownsStaleFocus() || this.hasNewerCloseFocusIntent(appId, generation)) {
+            this.pendingCloseFocus = undefined;
             return;
-        // The original close has settled. Repair the room focus while the
-        // stale source still owns it, then let the attribute observer align the UI.
+        }
         const successor = this.getCloseSuccessor(appId);
+        if (successor && this.lazySetupEnabled) {
+            // The close Promise has settled. Its recovery still has to
+            // pass the ordinary lazy setup and focus commit path.
+            pending.recovering = true;
+            const finish = (committed: boolean) => {
+                if (this.pendingCloseFocus !== pending) return;
+                if (committed || this.canOperate || !ownsStaleFocus()) {
+                    this.pendingCloseFocus = undefined;
+                } else {
+                    pending.recovering = false;
+                }
+            };
+            void this.requestFocusAndWait(successor, ownsStaleFocus).then(finish, error => {
+                this.Logger?.warn(`[WindowManager] close focus recovery failed, appId: ${appId}: ${error}`);
+                finish(false);
+            });
+            return;
+        }
+        this.pendingCloseFocus = undefined;
         try {
             if (successor) this.store.setAppFocus(successor, true);
             else this.store.cleanFocus();
@@ -2061,6 +2086,7 @@ export class AppManager {
                 if (this.store.focus !== focused) {
                     if (!this.windowManger.canOperate) {
                         if (intent.canCommitCloseHandoff) {
+                            if (previous) this.deferCloseFocus(previous, generation);
                             this.settlePendingFocusCommit(focused, false, generation);
                         }
                         return;
