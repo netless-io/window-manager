@@ -135,7 +135,7 @@ describe("AppManager app creation order", () => {
             },
             appProxies: new Map(),
             appStatus: new Map(),
-            pendingAppIds: new Set<string>(),
+            pendingAppIds: new Map<string, symbol>(),
             attributes: {
                 apps,
                 maximized: true,

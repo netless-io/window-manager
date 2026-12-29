@@ -74,7 +74,7 @@ function fixture(setup = false, cached = false, lazy = true) {
         settingUpApps: new Map(),
         appProxies: new Map(),
         appStatus: new Map(),
-        pendingAppIds: new Set(),
+        pendingAppIds: new Map(),
         store,
         refresher: { remove: vi.fn() },
         viewManager: { destroyView: vi.fn() },
@@ -131,7 +131,7 @@ it.each([false, true])("shared close publishes an intent after descriptor remova
 it.each([false, true])("an uncommitted read-only close preserves the App; proxy=%s", async proxyExists => {
     const { manager, proxy } = fixture(true, true);
     if (!proxyExists) manager.appProxies.clear();
-    manager.pendingAppIds.add("app-1");
+    manager.pendingAppIds.set("app-1", Symbol());
     manager.windowManger.canOperate = false;
     const listener = vi.fn();
     const off = callbacks.on("onAppStorageDelete", listener);
@@ -191,6 +191,104 @@ it("a committed close remains committed when write access is lost during the des
         hook.resolve();
         off();
     }
+});
+
+async function closeWhileLosingWriteAccess(lazy: boolean) {
+    const { manager, proxy } = fixture(true, false, lazy);
+    manager.attributes.apps["app-2"] = { kind: "ReviewApp", state: { zIndex: 102 } };
+    manager.attributes.apps["app-3"] = { kind: "ReviewApp", state: { zIndex: 101 } };
+    const hookStarted = deferred();
+    const hook = deferred();
+    proxy.appEmitter.emit.mockImplementationOnce(() => {
+        hookStarted.resolve();
+        return hook.promise;
+    });
+    const closing = manager.closeApp("app-1");
+    await hookStarted.promise;
+    expect(manager.attributes.apps["app-1"]).toBeUndefined();
+    manager.windowManger.canOperate = false;
+    hook.resolve();
+    await closing;
+    expect(manager.attributes.focus).toBe("app-1");
+    return manager;
+}
+
+it.each([true, false])("restores a committed close's focus when writable again; lazy=%s", async lazy => {
+    const manager = await closeWhileLosingWriteAccess(lazy);
+    manager.restoreCloseFocus();
+    expect(manager.attributes.focus).toBe("app-1");
+    manager.windowManger.canOperate = true;
+    manager.restoreCloseFocus();
+    expect(manager.attributes.focus).toBe("app-2");
+    expect(manager.pendingCloseFocus).toBeUndefined();
+});
+
+it("recalculates the recovery target after another App closes", async () => {
+    const manager = await closeWhileLosingWriteAccess(true);
+    manager.windowManger.canOperate = true;
+    await manager.closeApp("app-2");
+    manager.restoreCloseFocus();
+    expect(manager.attributes.focus).toBe("app-3");
+});
+
+it("can retry a stale focus repair if the SDK write throws", async () => {
+    const manager = await closeWhileLosingWriteAccess(true);
+    manager.windowManger.canOperate = true;
+    vi.spyOn(manager.store, "setAppFocus").mockImplementationOnce(() => {
+        throw new Error("focus write refused");
+    });
+    manager.restoreCloseFocus();
+    expect(manager.attributes.focus).toBe("app-1");
+    manager.restoreCloseFocus();
+    expect(manager.attributes.focus).toBe("app-2");
+});
+
+it("clears stale focus when the remaining Apps were closed elsewhere", async () => {
+    const manager = await closeWhileLosingWriteAccess(false);
+    delete manager.attributes.apps["app-2"];
+    delete manager.attributes.apps["app-3"];
+    manager.windowManger.canOperate = true;
+    manager.restoreCloseFocus();
+    expect(manager.attributes.focus).toBeUndefined();
+});
+
+it.each(["room focus", "pending App", "main view", "restored descriptor"])(
+    "stale close recovery respects newer %s",
+    async next => {
+        const manager = await closeWhileLosingWriteAccess(true);
+        if (next === "room focus") {
+            manager.attributes.focus = "app-3";
+        } else if (next === "restored descriptor") {
+            manager.attributes.apps["app-1"] = { kind: "RestoredApp" };
+        } else {
+            manager.lazyFocusGeneration = 1;
+            manager.desiredLazyFocus = {
+                focused: next === "pending App" ? "app-3" : undefined,
+                generation: 1,
+            };
+        }
+        const focus = manager.attributes.focus;
+        const publish = vi.spyOn(manager.store, "setAppFocus");
+        manager.windowManger.canOperate = true;
+        manager.restoreCloseFocus();
+        expect(manager.attributes.focus).toBe(focus);
+        expect(publish).not.toHaveBeenCalled();
+        expect(manager.pendingCloseFocus).toBeUndefined();
+    }
+);
+
+it("destroying the Room cancels all deferred close focus recovery", async () => {
+    const manager = await closeWhileLosingWriteAccess(true);
+    manager.attributesUpdateCallback = { cancel: vi.fn() };
+    manager.displayer.callbacks = { off: vi.fn() };
+    manager.appListeners = { removeListeners: vi.fn() };
+    manager.setupTaskQueue = { clear: vi.fn() };
+    manager.sideEffectManager = { flushAll: vi.fn() };
+    manager.destroy();
+    manager.windowManger.canOperate = true;
+    manager.restoreCloseFocus();
+    expect(manager.attributes.focus).toBe("app-1");
+    expect(manager.pendingCloseFocus).toBeUndefined();
 });
 
 it("a restored lazy descriptor has a fresh close operation even without an AppProxy", async () => {
@@ -278,7 +376,7 @@ it.each([true, false])(
         expect(proxy.store.cleanAppAttributes).toHaveBeenCalledWith("app-1", true);
         expect(manager.attributes.focus).toBe("app-1");
         expect(focusApp).toHaveBeenCalledOnce();
-        expect(focusApp).toHaveBeenCalledWith("app-2");
+        expect(focusApp).toHaveBeenCalledWith("app-2", expect.any(Function));
         expect(closed).toBe(false);
         handoff.resolve(true);
         await closing;
@@ -331,7 +429,7 @@ it.each([undefined, "removed-app"])(
         await manager.closeApp("app-1");
 
         expect(focusApp).toHaveBeenCalledOnce();
-        expect(focusApp).toHaveBeenCalledWith("app-2");
+        expect(focusApp).toHaveBeenCalledWith("app-2", expect.any(Function));
     }
 );
 
@@ -351,12 +449,12 @@ it("closing a pending handoff target selects another successor", async () => {
 
     const closingFocused = manager.closeApp("app-1");
     await handoffStarted.promise;
-    expect(focusApp).toHaveBeenCalledWith("app-2");
+    expect(focusApp).toHaveBeenCalledWith("app-2", expect.any(Function));
     manager.lazyFocusGeneration = 1;
     manager.desiredLazyFocus = { focused: "app-2", generation: 1 };
 
     await manager.closeApp("app-2");
-    expect(focusApp).toHaveBeenCalledWith("app-3");
+    expect(focusApp).toHaveBeenCalledWith("app-3", expect.any(Function));
     firstHandoff.resolve(false);
     await closingFocused;
 });
@@ -453,6 +551,69 @@ it("concurrent close calls share the successor focus wait", async () => {
     await Promise.all([first, second]);
 });
 
+it("closes a restored descriptor independently while the first close waits for focus", async () => {
+    const { manager } = fixture(true);
+    manager.attributes.apps["app-2"] = { kind: "ReviewApp" };
+    const firstHandoff = deferred();
+    const secondHandoff = deferred();
+    const firstStarted = deferred();
+    const secondStarted = deferred();
+    const focusApp = vi.spyOn(manager, "requestFocusAndWait")
+        .mockImplementationOnce(() => {
+            firstStarted.resolve();
+            return firstHandoff.promise;
+        })
+        .mockImplementationOnce(() => {
+            secondStarted.resolve();
+            return secondHandoff.promise;
+        });
+    const listener = vi.fn();
+    const off = callbacks.on("onAppStorageDelete", listener);
+    try {
+        const first = manager.closeApp("app-1");
+        await firstStarted.promise;
+        manager.attributes.apps["app-1"] = { kind: "RestoredApp" };
+        expect(focusApp.mock.calls[0][1]()).toBe(false);
+        const second = manager.closeApp("app-1");
+        expect(second).not.toBe(first);
+        expect(manager.closeApp("app-1")).toBe(second);
+        await secondStarted.promise;
+        firstHandoff.resolve(false);
+        await first;
+        expect(manager.closeApp("app-1")).toBe(second);
+        expect(focusApp.mock.calls[1][1]()).toBe(true);
+        secondHandoff.resolve(true);
+        await second;
+        expect(manager.attributes.apps["app-1"]).toBeUndefined();
+        expect(listener.mock.calls).toEqual([[{ appId: "app-1" }], [{ appId: "app-1" }]]);
+    } finally {
+        off();
+    }
+});
+
+it("an old destroy hook completing leaves the restored App's runtime and focus alone", async () => {
+    const { manager, proxy } = fixture(true);
+    const hook = deferred();
+    const started = deferred();
+    proxy.appEmitter.emit.mockImplementationOnce(() => {
+        started.resolve();
+        return hook.promise;
+    });
+    manager.attributes.apps["app-2"] = { kind: "ReviewApp" };
+    const focusApp = vi.spyOn(manager, "requestFocusAndWait");
+    const closing = manager.closeApp("app-1");
+    await started.promise;
+    const replacement = { isDestroyed: false };
+    manager.attributes.apps["app-1"] = { kind: "RestoredApp" };
+    manager.appProxies.set("app-1", replacement);
+    hook.resolve();
+    await closing;
+    expect(manager.appProxies.get("app-1")).toBe(replacement);
+    expect(proxy.viewManager.destroyView).not.toHaveBeenCalled();
+    expect(proxy.boxManager.closeBox).not.toHaveBeenCalled();
+    expect(focusApp).not.toHaveBeenCalled();
+});
+
 it("a Box removal enters the close flow without removing the Box twice", async () => {
     const { manager, proxy } = fixture(true, true);
     await manager.closeApp("app-1", true, true);
@@ -480,7 +641,7 @@ it.each([true, false])("late app factory cannot create a box after close; lazy=%
 it("close removes synchronized attributes/scenes even before a proxy exists", async () => {
     const { manager, proxy } = fixture();
     manager.appProxies.clear();
-    manager.pendingAppIds = new Set(["app-1"]);
+    manager.pendingAppIds.set("app-1", Symbol());
     vi.mocked(isRoom).mockReturnValue(true);
     manager.displayer.scenePathType = vi.fn(() => ScenePathType.Dir);
     manager.displayer.removeScenes = vi.fn();
@@ -536,7 +697,7 @@ it.each(["close", "remote-delete", "manager-destroy"])(
 it("local-only close cancels pending creation without deleting shared data", async () => {
     const { manager, proxy } = fixture();
     manager.appProxies.clear();
-    manager.pendingAppIds.add("app-1");
+    manager.pendingAppIds.set("app-1", Symbol());
     await manager.closeApp("app-1", false);
     expect(manager.pendingAppIds.has("app-1")).toBe(false);
     expect(proxy.store.cleanAppAttributes).not.toHaveBeenCalled();
@@ -544,6 +705,31 @@ it("local-only close cancels pending creation without deleting shared data", asy
     expect(manager.attributes.focus).toBe("app-1");
     await manager.closeApp("unknown");
     expect(proxy.store.cleanAppAttributes).not.toHaveBeenCalled();
+});
+
+it("a queued task for the closed descriptor cannot consume the restored App's creation", async () => {
+    const { manager } = fixture();
+    manager.appProxies.clear();
+    const tasks: Array<() => Promise<unknown>> = [];
+    manager.appCreateQueue = { push: (task: () => Promise<unknown>) => tasks.push(task) };
+    manager.notifyAppsChange = vi.fn();
+    manager.focusByAttributes = vi.fn();
+    manager.baseInsertApp = vi.fn().mockResolvedValue(undefined);
+    await manager._attributesUpdateCallback(manager.attributes.apps);
+    await manager.closeApp("app-1");
+    manager.attributes.apps["app-1"] = { kind: "RestoredApp" };
+    manager.attributes["app-1"] = {};
+    await manager._attributesUpdateCallback(manager.attributes.apps);
+    expect(tasks).toHaveLength(2);
+    await tasks[0]();
+    expect(manager.baseInsertApp).not.toHaveBeenCalled();
+    await tasks[1]();
+    expect(manager.baseInsertApp).toHaveBeenCalledOnce();
+    expect(manager.baseInsertApp).toHaveBeenCalledWith(
+        expect.objectContaining({ kind: "RestoredApp" }),
+        "app-1",
+        false
+    );
 });
 
 it.each([true, false])(

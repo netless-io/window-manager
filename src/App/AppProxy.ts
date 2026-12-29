@@ -1377,6 +1377,11 @@ export class AppProxy implements PageRemoveService {
             this.Logger?.error(`[WindowManager]: app destroy listener failed: ${appError}`);
         }
         this.appEmitter.clearListeners();
+        const replacement = this.appProxies.get(this.id);
+        if (replacement && replacement !== this) {
+            this._pageState.destroy();
+            return;
+        }
         internalEmitter.emit(`destroy-${this.id}` as any, { error });
         if (needCloseBox) {
             this.boxManager?.closeBox(this.id, skipUpdate);

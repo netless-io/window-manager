@@ -1031,6 +1031,26 @@ it.each([true, false])(
     }
 );
 
+it("abandons an in-flight close handoff if the source descriptor is restored", async () => {
+    const f = fixture();
+    const setup = deferred();
+    const next = f.app("B", setup.promise);
+    f.attributes.focus = "A";
+    f.manager._prevFocused = "A";
+    f.manager.boxManager.getBox = vi.fn(() => ({ zIndex: 100 }));
+    const close = f.manager.captureAppClose("A");
+    const handoff = f.manager.finishAppClose("A", close, () => !f.attributes.apps["A"]);
+    await flush();
+    expect(next.ensureSetup).toHaveBeenCalledOnce();
+
+    f.app("A");
+    setup.resolve();
+    await handoff;
+    expect(f.attributes.focus).toBe("A");
+    expect(f.manager.boxManager.focusBox).not.toHaveBeenCalled();
+    expect(f.manager.pendingFocusCommit).toBeUndefined();
+});
+
 it("recovers the highest Box locally on a read-only client", async () => {
     const f = fixture();
     const lower = f.app("A");
