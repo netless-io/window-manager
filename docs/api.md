@@ -204,6 +204,8 @@ Closing the focused App hands focus to the remaining App with the highest zIndex
 
 Concurrent calls for the same close share its result. Closing a restored App descriptor starts a new operation even if the earlier close is still waiting for focus.
 
+Consumers of `onAppStorageDelete` should call the optional `isCurrent()` check immediately before deleting storage. A result of `false` means the App descriptor was restored or the close no longer owns the operation.
+
 <h3 id="focusApp">focusApp</h3>
 
 > Switch the `app` of the current `focus`, and set this `app` to the front

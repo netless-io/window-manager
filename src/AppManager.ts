@@ -77,6 +77,7 @@ type LazyFocusIntent = {
 
 type SharedAppClose = {
     descriptorRemoved: boolean;
+    descriptorRestored?: boolean;
     completion: Promise<void>;
 };
 
@@ -968,9 +969,7 @@ export class AppManager {
         if (current !== closingId && currentIsValid) return Promise.resolve();
         if (this.hasNewerCloseFocusIntent(closingId, close.generation)) return Promise.resolve();
         if (!this.canOperate) {
-            if (current === closingId) {
-                this.pendingCloseFocus = { appId: closingId, generation: close.generation };
-            }
+            this.deferCloseFocus(closingId, close.generation);
             return Promise.resolve();
         }
         const successor = this.getCloseSuccessor(closingId);
@@ -987,7 +986,16 @@ export class AppManager {
         const focus = this.lazySetupEnabled
             ? this.requestFocusAndWait(successor, canCommitCloseHandoff)
             : this.windowManger.focusApp(successor);
-        return focus.then(() => undefined);
+        return focus.then(committed => {
+            if (committed || !canCommitCloseHandoff?.()) return;
+            // Only the closing operation's own handoff may yield to its
+            // recovery. A later user or room intent keeps precedence.
+            const generation = this.desiredLazyFocus?.canCommitCloseHandoff === canCommitCloseHandoff
+                ? this.lazyFocusGeneration
+                : close.generation;
+            this.deferCloseFocus(closingId, generation);
+            this.restoreCloseFocus();
+        });
     }
 
     private hasNewerCloseFocusIntent(closingId: string, generation: number): boolean {
@@ -1001,6 +1009,17 @@ export class AppManager {
                     this.attributes.apps?.[intent.focused] &&
                     !this.appProxies.get(intent.focused)?.isDestroyed))
         );
+    }
+
+    private deferCloseFocus(appId: string, generation: number): void {
+        if (
+            !this.destroyed &&
+            this.store.focus === appId &&
+            !this.attributes.apps?.[appId] &&
+            !this.hasNewerCloseFocusIntent(appId, generation)
+        ) {
+            this.pendingCloseFocus = { appId, generation };
+        }
     }
 
     private restoreCloseFocus(): void {
@@ -1769,6 +1788,12 @@ export class AppManager {
             return safeListenPropsUpdated(
                 () => this.attributes.apps,
                 events => {
+                    for (const { key, kind, value } of events) {
+                        if (kind === UpdateEventKind.Removed || value == null) continue;
+                        const operation = this.closingAppOperations.get(key);
+                        if (operation?.descriptorRemoved) operation.descriptorRestored = true;
+                        if (this.pendingCloseFocus?.appId === key) this.pendingCloseFocus = undefined;
+                    }
                     // Undefined descriptors can arrive as Updated as well as
                     // Removed; both mean the corresponding app no longer exists.
                     if (events.some(e => e.kind === UpdateEventKind.Removed || e.value == null)) {
@@ -2034,7 +2059,12 @@ export class AppManager {
                 }
                 if (!valid() || !targetAlive()) return;
                 if (this.store.focus !== focused) {
-                    if (!this.windowManger.canOperate || !targetAlive()) return;
+                    if (!this.windowManger.canOperate) {
+                        if (intent.canCommitCloseHandoff) {
+                            this.settlePendingFocusCommit(focused, false, generation);
+                        }
+                        return;
+                    }
                     this.localFocusFeedback = focused;
                     try {
                         this.windowManger.safeSetAttributes({ focus: focused });
@@ -2880,7 +2910,11 @@ export class AppManager {
         if (!needClose) return this.releaseApp(appId, boxAlreadyRemoved);
         const operations = (this.closingAppOperations ??= new Map());
         const existing = operations.get(appId);
-        if (existing && (!existing.descriptorRemoved || !this.attributes.apps?.[appId]))
+        if (
+            existing &&
+            !existing.descriptorRestored &&
+            (!existing.descriptorRemoved || !this.attributes.apps?.[appId])
+        )
             return existing.completion;
         const operation: SharedAppClose = {
             descriptorRemoved: false,
@@ -2896,8 +2930,12 @@ export class AppManager {
         return operation.completion;
     }
 
-    private async notifyAppStorageDelete(appId: string): Promise<void> {
-        void callbacks.emit("onAppStorageDelete", { appId }).catch(error => {
+    private async notifyAppStorageDelete(appId: string, isCurrent: () => boolean): Promise<void> {
+        // Let the descriptor observation settle before enqueueing delivery.
+        // Emittery also yields before invoking listeners, which check the same guard.
+        await Promise.resolve();
+        if (!isCurrent()) return;
+        void callbacks.emit("onAppStorageDelete", { appId, isCurrent }).catch(error => {
             this.Logger?.error(
                 `[WindowManager] App storage delete listener failed, appId: ${appId}: ${error}`
             );
@@ -2934,11 +2972,13 @@ export class AppManager {
             this.notifyAppDestroyed(appId);
             this.appStatus.delete(appId);
         }
-        const stillClosed = () =>
-            !this.destroyed &&
-            this.closingAppOperations.get(appId) === operation &&
-            !this.attributes.apps?.[appId];
-        await this.notifyAppStorageDelete(appId);
+        const stillClosed = () => {
+            if (this.destroyed || this.closingAppOperations.get(appId) !== operation) return false;
+            if (this.attributes.apps?.[appId]) operation.descriptorRestored = true;
+            return !operation.descriptorRestored;
+        };
+        await this.notifyAppStorageDelete(appId, stillClosed);
+        if (!stillClosed()) return;
         try {
             if (scenePath && stillClosed() && this.canOperate) removeScenes(this.room, scenePath);
         } finally {

@@ -6,6 +6,7 @@ import { AttributesDelegate } from "../src/AttributesDelegate";
 import { isRoom, ScenePathType } from "white-web-sdk";
 import { WindowManager } from "../src/index";
 import { callbacks } from "../src/callback";
+import type { PublicEvent } from "../src/callback";
 
 vi.mock("white-web-sdk", async () => ({
     ...(await import("../__mocks__/white-web-sdk")),
@@ -119,10 +120,95 @@ it.each([false, true])("shared close publishes an intent after descriptor remova
     try {
         await Promise.all([manager.closeApp("app-1"), manager.closeApp("app-1")]);
         expect(listener).toHaveBeenCalledTimes(1);
-        expect(listener).toHaveBeenCalledWith({ appId: "app-1" });
+        expect(listener).toHaveBeenCalledWith({ appId: "app-1", isCurrent: expect.any(Function) });
         expect(descriptorDuringClose).toBeUndefined();
         expect(destroyedDuringIntent).toBe(false);
         expect(manager.attributes.apps["app-1"]).toBeUndefined();
+    } finally {
+        off();
+    }
+});
+
+it.each([false, true])(
+    "protects a descriptor restored around storage intent delivery; during delivery=%s",
+    async duringDelivery => {
+        const { manager, proxy } = fixture(true);
+        const restored = { kind: "RestoredApp" };
+        vi.spyOn(manager.store.context, "safeUpdateAttributes").mockImplementationOnce(
+            (keys, value) => {
+                manager.attributes[keys[0]][keys[1]] = value;
+                const restore = () => { manager.attributes.apps["app-1"] = restored; };
+                queueMicrotask(duringDelivery ? () => queueMicrotask(restore) : restore);
+            }
+        );
+        const deliveries: boolean[] = [];
+        const removeNotes = vi.fn();
+        const off = callbacks.on("onAppStorageDelete", ({ appId, isCurrent }) => {
+            const allowed = isCurrent?.() ?? true;
+            deliveries.push(allowed);
+            if (allowed) removeNotes(appId);
+        });
+        try {
+            await manager.closeApp("app-1");
+            expect(deliveries).toEqual(duringDelivery ? [false] : []);
+            expect(removeNotes).not.toHaveBeenCalled();
+            expect(manager.attributes.apps["app-1"]).toBe(restored);
+            expect(proxy.viewManager.destroyView).not.toHaveBeenCalled();
+
+            await Promise.all([manager.closeApp("app-1"), manager.closeApp("app-1")]);
+            expect(manager.attributes.apps["app-1"]).toBeUndefined();
+            expect(deliveries).toEqual(duringDelivery ? [false, true] : [true]);
+            expect(removeNotes).toHaveBeenCalledOnce();
+            expect(removeNotes).toHaveBeenCalledWith("app-1");
+        } finally {
+            off();
+        }
+    }
+);
+
+it("invalidates the earlier storage intent when another listener restores and closes the App", async () => {
+    const { manager } = fixture(true);
+    let reopenedClose: Promise<void> | undefined;
+    const once = callbacks.on("onAppStorageDelete", () => {
+        once();
+        manager.attributes.apps["app-1"] = { kind: "RestoredApp" };
+        reopenedClose = manager.closeApp("app-1");
+    });
+    const intents: PublicEvent["onAppStorageDelete"][] = [];
+    const allowed: boolean[] = [];
+    const off = callbacks.on("onAppStorageDelete", event => {
+        intents.push(event);
+        allowed.push(event.isCurrent?.() ?? true);
+    });
+    try {
+        const first = manager.closeApp("app-1");
+        await first;
+        expect(reopenedClose).toBeDefined();
+        expect(reopenedClose).not.toBe(first);
+        await reopenedClose;
+        expect(allowed).toEqual([false, true]);
+        expect(intents[0].isCurrent?.()).toBe(false);
+        expect(manager.attributes.apps["app-1"]).toBeUndefined();
+    } finally {
+        once();
+        off();
+    }
+});
+
+it("still delivers storage intent when write access is lost after a confirmed descriptor removal", async () => {
+    const { manager } = fixture(true);
+    vi.spyOn(manager.store.context, "safeUpdateAttributes").mockImplementationOnce((keys, value) => {
+        manager.attributes[keys[0]][keys[1]] = value;
+        queueMicrotask(() => { manager.windowManger.canOperate = false; });
+    });
+    const delivered: boolean[] = [];
+    const off = callbacks.on("onAppStorageDelete", ({ isCurrent }) => {
+        delivered.push(isCurrent?.() ?? false);
+    });
+    try {
+        await manager.closeApp("app-1");
+        expect(manager.attributes.apps["app-1"]).toBeUndefined();
+        expect(delivered).toEqual([true]);
     } finally {
         off();
     }
@@ -305,7 +391,9 @@ it("a restored lazy descriptor has a fresh close operation even without an AppPr
         manager.attributes.apps["app-1"] = descriptor;
         await Promise.all([manager.closeApp("app-1"), manager.closeApp("app-1")]);
         expect(listener).toHaveBeenCalledTimes(2);
-        expect(listener).toHaveBeenLastCalledWith({ appId: "app-1" });
+        expect(listener).toHaveBeenLastCalledWith({
+            appId: "app-1", isCurrent: expect.any(Function),
+        });
         expect(manager.attributes.apps["app-1"]).toBeUndefined();
     } finally {
         off();
@@ -585,7 +673,7 @@ it("closes a restored descriptor independently while the first close waits for f
         secondHandoff.resolve(true);
         await second;
         expect(manager.attributes.apps["app-1"]).toBeUndefined();
-        expect(listener.mock.calls).toEqual([[{ appId: "app-1" }], [{ appId: "app-1" }]]);
+        expect(listener.mock.calls.map(([event]) => event.appId)).toEqual(["app-1", "app-1"]);
     } finally {
         off();
     }
