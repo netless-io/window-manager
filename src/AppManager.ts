@@ -1190,7 +1190,7 @@ export class AppManager {
 
         for (const [id, appProxy] of this.appProxies.entries()) {
             if (appProxy.view) {
-                await this.closeApp(id, needClose);
+                await this.closeApp(id, needClose && this.canOperate);
             }
         }
         // 删除了根目录的 scenes 之后 mainview 需要重新绑定, 否则主白板会不能渲染
@@ -1650,8 +1650,16 @@ export class AppManager {
     }
 
     private onBoxClose = (payload: BoxClosePayload) => {
-        if (!this.closingAppPromises?.has(payload.appId))
-            void this.closeApp(payload.appId, true, true);
+        const { appId } = payload;
+        if (!this.closingAppPromises?.has(appId)) {
+            void this.closeApp(appId, true, true).catch(async error => {
+                this.Logger?.error(`[WindowManager] close App failed, appId: ${appId}: ${error}`);
+                if (this.destroyed || !this.attributes.apps?.[appId]) return;
+                // Older TeleBox versions report the close after removing the Box.
+                await this.releaseApp(appId, true);
+                if (!this.destroyed) this.refresh();
+            });
+        }
         callbacks.emit("onBoxClose", payload);
     };
 
@@ -2799,10 +2807,11 @@ export class AppManager {
     }
 
     public closeApp(appId: string, needClose = true, boxAlreadyRemoved = false): Promise<void> {
+        if (!needClose) return this.releaseApp(appId, boxAlreadyRemoved);
         const operations = (this.closingAppOperations ??= new Map());
         const existing = operations.get(appId);
         if (existing) return existing;
-        const closing = this.finishCloseApp(appId, needClose, boxAlreadyRemoved);
+        const closing = Promise.resolve().then(() => this.finishCloseApp(appId, boxAlreadyRemoved));
         operations.set(appId, closing);
         void closing.then(
             () => {
@@ -2815,42 +2824,51 @@ export class AppManager {
         return closing;
     }
 
-    public async notifyAppStorageDelete(appId: string): Promise<void> {
-        if (this.destroyed || !this.canOperate || !this.attributes.apps?.[appId]) return;
+    private async notifyAppStorageDelete(appId: string): Promise<void> {
         void callbacks.emit("onAppStorageDelete", { appId }).catch(error => {
             this.Logger?.error(
                 `[WindowManager] App storage delete listener failed, appId: ${appId}: ${error}`
             );
         });
-        // Emittery starts listeners in its next microtask. Let them submit
-        // their writes before the descriptor changes, without delaying close
-        // for promises a listener happens to return.
+        // Let listeners submit their writes before local View teardown,
+        // without waiting for any asynchronous subscriber work.
         await Promise.resolve();
     }
 
-    private async finishCloseApp(appId: string, needClose: boolean, boxAlreadyRemoved: boolean) {
+    private async finishCloseApp(appId: string, boxAlreadyRemoved: boolean) {
+        const app = this.attributes.apps?.[appId];
+        if (!app) return this.releaseApp(appId, boxAlreadyRemoved);
+        if (this.destroyed || !this.canOperate) {
+            throw new Error(`[WindowManager] Cannot close App without room write access: ${appId}`);
+        }
+        const close = this.captureAppClose(appId);
+        const scenePath = this.appProxies.get(appId)?.scenePath ?? app.options?.scenePath;
+        const successor = close.wasFocused ? this.getCloseSuccessor(appId) : undefined;
+        // Verify the synchronous SDK attribute write before destroying the
+        // runtime. A later loss of write access during a destroy hook cannot
+        // turn a local disposal into a successful shared close.
+        if (!this.store.cleanAppAttributes(appId, Boolean(successor))) {
+            throw new Error(`[WindowManager] App close was not submitted: ${appId}`);
+        }
+        this.pendingAppIds.delete(appId);
+        await this.notifyAppStorageDelete(appId);
+        try {
+            if (scenePath) removeScenes(this.room, scenePath);
+        } finally {
+            if (!this.appProxies.has(appId)) this.notifyAppDestroyed(appId);
+            await this.releaseApp(appId, boxAlreadyRemoved);
+        }
+        await this.finishAppClose(appId, close);
+    }
+
+    private async releaseApp(appId: string, boxAlreadyRemoved: boolean) {
         this.pendingAppIds.delete(appId);
         const appProxy = this.appProxies.get(appId);
-        const close =
-            needClose && this.attributes.apps?.[appId] ? this.captureAppClose(appId) : undefined;
         if (appProxy) {
-            await appProxy.destroy(!boxAlreadyRemoved, needClose, boxAlreadyRemoved);
+            await appProxy.destroy(!boxAlreadyRemoved, false, boxAlreadyRemoved);
         } else {
-            // Lazy descriptors already exist in room attributes even if their
-            // creation task has not run. Closing them must still synchronize.
-            const app = this.attributes.apps?.[appId];
-            if (needClose && app) {
-                this.notifyAppDestroyed(appId);
-                await this.notifyAppStorageDelete(appId);
-                const successor = close?.wasFocused ? this.getCloseSuccessor(appId) : undefined;
-                this.store.cleanAppAttributes(appId, Boolean(successor));
-                if (app.options?.scenePath) {
-                    removeScenes(this.room, app.options.scenePath);
-                }
-            }
             this.appStatus.delete(appId);
         }
-        if (close) await this.finishAppClose(appId, close);
     }
 
     private async baseInsertApp(

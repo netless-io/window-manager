@@ -1322,6 +1322,7 @@ export class AppProxy implements PageRemoveService {
         skipUpdate: boolean,
         error?: Error
     ): Promise<void> {
+        if (cleanAttrs) return this.manager.closeApp(this.id, true, !needCloseBox);
         if (this.destroyPromise) return this.destroyPromise;
         if (this.isDestroyed) return Promise.resolve();
         let resolveDestroy!: () => void;
@@ -1332,7 +1333,7 @@ export class AppProxy implements PageRemoveService {
             rejectDestroy = reject;
         });
         this.manager.trackAppClose(this.id, this.destroyPromise);
-        this.finishDestroy(needCloseBox, cleanAttrs, skipUpdate, error).then(
+        this.finishDestroy(needCloseBox, skipUpdate, error).then(
             resolveDestroy,
             rejectDestroy
         );
@@ -1341,11 +1342,9 @@ export class AppProxy implements PageRemoveService {
 
     private async finishDestroy(
         needCloseBox: boolean,
-        cleanAttrs: boolean,
         skipUpdate: boolean,
         error?: Error
     ): Promise<void> {
-        const closeFocus = cleanAttrs ? this.manager.captureAppClose(this.id) : undefined;
         this.status = "destroyed";
         this.contentPageStateActive = false;
         this.contentPageState = undefined;
@@ -1381,16 +1380,6 @@ export class AppProxy implements PageRemoveService {
         internalEmitter.emit(`destroy-${this.id}` as any, { error });
         if (needCloseBox) {
             this.boxManager?.closeBox(this.id, skipUpdate);
-        }
-        if (cleanAttrs) {
-            await this.manager.notifyAppStorageDelete(this.id);
-            const successor = closeFocus?.wasFocused
-                ? this.manager.getCloseSuccessor(this.id)
-                : undefined;
-            this.store.cleanAppAttributes(this.id, Boolean(successor));
-            if (this.scenePath) {
-                removeScenes(this.manager.room, this.scenePath);
-            }
         }
         this.appProxies.delete(this.id);
         this._pageState.destroy();

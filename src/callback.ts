@@ -43,7 +43,7 @@ export type PublicEvent = {
     onBoxFocus: BoxFocusPayload;
     onBoxBlurred: BoxBlurredPayload;
     onBoxClose: BoxClosePayload;
-    /** A locally requested close that will delete the App's shared attributes. */
+    /** A locally requested close whose shared App descriptor was removed. */
     onAppStorageDelete: { appId: string };
     onBoxStateChange: BoxStateChangePayload;
     onMainViewMounted: View;

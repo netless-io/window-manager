@@ -52,9 +52,11 @@ function fixture(setup = false, cached = false, lazy = true) {
     };
     const store = new AttributesDelegate({
         getAttributes: () => attrs,
-        safeSetAttributes: (patch: any) => Object.assign(attrs, patch),
+        safeSetAttributes: (patch: any) => {
+            if (manager.canOperate) Object.assign(attrs, patch);
+        },
         safeUpdateAttributes: (keys: string[], value: any) => {
-            attrs[keys[0]][keys[1]] = value;
+            if (manager.canOperate) attrs[keys[0]][keys[1]] = value;
         },
     } as any);
     vi.spyOn(store, "cleanAppAttributes");
@@ -102,12 +104,14 @@ function fixture(setup = false, cached = false, lazy = true) {
     return { manager, proxy };
 }
 
-it.each([false, true])("shared close publishes its intent before removing attributes; proxy=%s", async proxyExists => {
-    const { manager } = fixture(proxyExists, false);
+it.each([false, true])("shared close publishes an intent after descriptor removal and before View disposal; proxy=%s", async proxyExists => {
+    const { manager, proxy } = fixture(proxyExists, false);
     if (!proxyExists) manager.appProxies.clear();
     let descriptorDuringClose;
+    let destroyedDuringIntent: boolean | undefined;
     const listener = vi.fn(({ appId }: { appId: string }) => {
         descriptorDuringClose = manager.attributes.apps[appId];
+        destroyedDuringIntent = proxy.viewManager.destroyView.mock.calls.length > 0;
         // The close flow must not wait for a subscriber's asynchronous work.
         return new Promise<void>(() => undefined);
     });
@@ -116,9 +120,75 @@ it.each([false, true])("shared close publishes its intent before removing attrib
         await Promise.all([manager.closeApp("app-1"), manager.closeApp("app-1")]);
         expect(listener).toHaveBeenCalledTimes(1);
         expect(listener).toHaveBeenCalledWith({ appId: "app-1" });
-        expect(descriptorDuringClose).toBeDefined();
+        expect(descriptorDuringClose).toBeUndefined();
+        expect(destroyedDuringIntent).toBe(false);
         expect(manager.attributes.apps["app-1"]).toBeUndefined();
     } finally {
+        off();
+    }
+});
+
+it.each([false, true])("an uncommitted read-only close preserves the App; proxy=%s", async proxyExists => {
+    const { manager, proxy } = fixture(true, true);
+    if (!proxyExists) manager.appProxies.clear();
+    manager.pendingAppIds.add("app-1");
+    manager.windowManger.canOperate = false;
+    const listener = vi.fn();
+    const off = callbacks.on("onAppStorageDelete", listener);
+    try {
+        await expect(manager.closeApp("app-1")).rejects.toThrow("without room write access");
+        expect(manager.attributes.apps["app-1"]).toBeDefined();
+        expect(manager.pendingAppIds.has("app-1")).toBe(true);
+        expect(proxy.viewManager.destroyView).not.toHaveBeenCalled();
+        expect(listener).not.toHaveBeenCalled();
+        manager.windowManger.canOperate = true;
+        await manager.closeApp("app-1");
+        expect(listener).toHaveBeenCalledOnce();
+    } finally {
+        off();
+    }
+});
+
+it("a descriptor write skipped by the SDK does not close the mounted App", async () => {
+    const { manager, proxy } = fixture(true);
+    vi.spyOn(manager.store.context, "safeUpdateAttributes").mockImplementationOnce(() => {
+        manager.windowManger.canOperate = false;
+    });
+    const listener = vi.fn();
+    const off = callbacks.on("onAppStorageDelete", listener);
+    try {
+        await expect(manager.closeApp("app-1")).rejects.toThrow("App close was not submitted");
+        expect(manager.attributes.apps["app-1"]).toBeDefined();
+        expect(manager.attributes.focus).toBe("app-1");
+        expect(manager.appProxies.get("app-1")).toBe(proxy);
+        expect(proxy.viewManager.destroyView).not.toHaveBeenCalled();
+        expect(listener).not.toHaveBeenCalled();
+    } finally {
+        off();
+    }
+});
+
+it("a committed close remains committed when write access is lost during the destroy hook", async () => {
+    const { manager, proxy } = fixture(true);
+    const started = deferred();
+    const hook = deferred();
+    proxy.appEmitter.emit.mockImplementationOnce(() => {
+        started.resolve();
+        return hook.promise;
+    });
+    const listener = vi.fn();
+    const off = callbacks.on("onAppStorageDelete", listener);
+    try {
+        const closing = manager.closeApp("app-1");
+        await started.promise;
+        expect(manager.attributes.apps["app-1"]).toBeUndefined();
+        expect(listener).toHaveBeenCalledOnce();
+        manager.windowManger.canOperate = false;
+        hook.resolve();
+        await closing;
+        expect(proxy.viewManager.destroyView).toHaveBeenCalledOnce();
+    } finally {
+        hook.resolve();
         off();
     }
 });
@@ -149,6 +219,7 @@ it("local-only disposal and closing an unknown App publish no storage deletion i
     const listener = vi.fn();
     const off = callbacks.on("onAppStorageDelete", listener);
     try {
+        manager.windowManger.canOperate = false;
         await manager.closeApp("app-1", false);
         await manager.closeApp("unknown");
         expect(listener).not.toHaveBeenCalled();
@@ -195,10 +266,14 @@ it.each([true, false])(
             boxIsFocus: vi.fn(() => false),
         };
         const handoff = deferred();
-        const focusApp = vi.spyOn(manager, "requestFocusAndWait").mockReturnValue(handoff.promise);
+        const handoffStarted = deferred();
+        const focusApp = vi.spyOn(manager, "requestFocusAndWait").mockImplementation(() => {
+            handoffStarted.resolve();
+            return handoff.promise;
+        });
         let closed = false;
         const closing = manager.closeApp("app-1").then(() => { closed = true; });
-        for (let i = 0; i < 10; i++) await Promise.resolve();
+        await handoffStarted.promise;
 
         expect(proxy.store.cleanAppAttributes).toHaveBeenCalledWith("app-1", true);
         expect(manager.attributes.focus).toBe("app-1");
@@ -266,12 +341,16 @@ it("closing a pending handoff target selects another successor", async () => {
     manager.attributes.apps["app-3"] = { kind: "ReviewApp", state: { zIndex: 101 } };
     manager.appProxies.set("app-3", { isDestroyed: false });
     const firstHandoff = deferred();
+    const handoffStarted = deferred();
     const focusApp = vi.spyOn(manager, "requestFocusAndWait")
-        .mockReturnValueOnce(firstHandoff.promise)
+        .mockImplementationOnce(() => {
+            handoffStarted.resolve();
+            return firstHandoff.promise;
+        })
         .mockResolvedValue(true);
 
     const closingFocused = manager.closeApp("app-1");
-    for (let i = 0; i < 10; i++) await Promise.resolve();
+    await handoffStarted.promise;
     expect(focusApp).toHaveBeenCalledWith("app-2");
     manager.lazyFocusGeneration = 1;
     manager.desiredLazyFocus = { focused: "app-2", generation: 1 };
@@ -359,12 +438,16 @@ it("concurrent close calls share the successor focus wait", async () => {
     manager.attributes.apps["app-2"] = { kind: "ReviewApp", state: { zIndex: 102 } };
     manager.appProxies.set("app-2", { isDestroyed: false });
     const gate = deferred();
-    const focusApp = vi.spyOn(manager, "requestFocusAndWait").mockReturnValue(gate.promise);
+    const handoffStarted = deferred();
+    const focusApp = vi.spyOn(manager, "requestFocusAndWait").mockImplementation(() => {
+        handoffStarted.resolve();
+        return gate.promise;
+    });
 
     const first = manager.closeApp("app-1");
     const second = manager.closeApp("app-1");
     expect(second).toBe(first);
-    for (let i = 0; i < 10; i++) await Promise.resolve();
+    await handoffStarted.promise;
     expect(focusApp).toHaveBeenCalledOnce();
     gate.resolve(true);
     await Promise.all([first, second]);
@@ -504,12 +587,12 @@ it("reentrant destroy shares the published completion promise", async () => {
     const { proxy } = fixture(true, true);
     let reentrant: Promise<void> | undefined;
     proxy.boxSizeSynchronizer.destroy.mockImplementation(() => {
-        reentrant = proxy.destroy(true, true, false);
+        reentrant = proxy.destroy(true, false, false);
     });
-    const closing = proxy.destroy(true, true, false);
+    const closing = proxy.destroy(true, false, false);
     expect(reentrant).toBe(closing);
     await closing;
-    expect(proxy.destroy(true, true, false)).toBe(closing);
+    expect(proxy.destroy(true, false, false)).toBe(closing);
     expect(proxy.boxSizeSynchronizer.destroy).toHaveBeenCalledOnce();
     expect(proxy.appEmitter.emit).toHaveBeenCalledOnce();
 });

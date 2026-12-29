@@ -198,6 +198,8 @@ the event callback itself remains immediate.
 await manager.closeApp(appId)
 ```
 
+Closing an existing App requires a writable room. The Promise rejects if the room does not accept the App descriptor removal. The close submits that removal before awaiting the local App's destroy hooks.
+
 When closing the focused App, the Promise waits for focus handoff to the remaining App with the highest zIndex. Closing a non-focused or pending App leaves the current focus unchanged. Closing the last App clears focus.
 
 <h3 id="focusApp">focusApp</h3>
