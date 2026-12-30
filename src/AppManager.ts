@@ -82,6 +82,12 @@ type SharedAppClose = {
     completion: Promise<void>;
 };
 
+type AppSceneRemoval = {
+    room: Room;
+    scenePath: string;
+    inProgress?: boolean;
+};
+
 export class LazySetupWaitError extends Error {
     constructor(
         public readonly reason: "superseded" | "timeout" | "destroyed" | "failed",
@@ -183,7 +189,7 @@ export class AppManager {
     private closingAppPromises = new Map<string, Promise<void>>();
     private closingAppOperations = new Map<string, SharedAppClose>();
     private pendingCloseFocus?: { appId: string; generation: number; recovery?: () => boolean };
-    private pendingAppSceneRemovals?: Map<string, { room: Room; scenePath: string }>;
+    private pendingAppSceneRemovals?: Map<string, AppSceneRemoval>;
     // Mark apps as soon as their creation task is queued. appStatus is set only
     // when the queue starts a task, which is too late to prevent duplicate tasks
     // during slow module loading.
@@ -3000,6 +3006,7 @@ export class AppManager {
         }
         const close = this.captureAppClose(appId);
         const proxy = this.appProxies.get(appId);
+        const room = this.room;
         const scenePath = proxy?.scenePath ?? app.options?.scenePath;
         const successor = close.wasFocused ? this.getCloseSuccessor(appId) : undefined;
         this.pendingAppSceneRemovals?.delete(appId);
@@ -3029,16 +3036,24 @@ export class AppManager {
         };
         await this.notifyAppStorageDelete(appId, stillClosed);
         if (!stillClosed()) return;
-        try {
-            const room = this.room;
-            if (scenePath && room) {
-                if (this.canOperate) removeScenes(room, scenePath);
-                else (this.pendingAppSceneRemovals ??= new Map()).set(appId, { room, scenePath });
+        if (scenePath && room) {
+            const pending = (this.pendingAppSceneRemovals ??= new Map());
+            const removal = { room, scenePath };
+            pending.set(appId, removal);
+            if (this.tryCloseSceneRemoval(appId, removal) === false && stillClosed()) {
+                // One prompt retry while the close still owns the local runtime.
+                // Further attempts use writable or reconnect notifications.
+                await Promise.resolve();
+                if (stillClosed()) this.tryCloseSceneRemoval(appId, removal);
             }
-        } finally {
-            if (proxy && this.appProxies.get(appId) === proxy) {
-                await proxy.destroy(!boxAlreadyRemoved, false, boxAlreadyRemoved);
+            // The SDK can synchronously restore the descriptor while removing scenes.
+            if (!stillClosed()) {
+                if (pending.get(appId) === removal) pending.delete(appId);
+                return;
             }
+        }
+        if (proxy && this.appProxies.get(appId) === proxy) {
+            await proxy.destroy(!boxAlreadyRemoved, false, boxAlreadyRemoved);
         }
         if (stillClosed()) await this.finishAppClose(appId, close, stillClosed);
     }
@@ -3047,33 +3062,54 @@ export class AppManager {
         const pending = this.pendingAppSceneRemovals;
         if (!pending?.size || this.destroyed || !this.canOperate) return;
         for (const [appId, removal] of Array.from(pending)) {
-            const apps = this.attributes.apps;
-            if (!apps || !this.canOperate || this.destroyed) return;
-            if (pending.get(appId) !== removal) continue;
-            const { room, scenePath } = removal;
+            this.tryCloseSceneRemoval(appId, removal);
+        }
+    }
+
+    private tryCloseSceneRemoval(appId: string, removal: AppSceneRemoval): boolean | undefined {
+        const pending = this.pendingAppSceneRemovals;
+        if (
+            this.destroyed ||
+            !this.canOperate ||
+            pending?.get(appId) !== removal ||
+            removal.inProgress
+        )
+            return;
+        const apps = this.attributes.apps;
+        if (!apps) return;
+        const { room, scenePath } = removal;
+        if (this.room !== room || apps[appId]) {
             pending.delete(appId);
-            if (this.room !== room || apps[appId]) continue;
-            // A different App may have claimed the directory while we were
-            // read-only. Do not remove its scenes or those of a nested App.
-            const target = scenePath.replace(/\/+$/, "");
-            const claimed = Object.keys(apps).some(id => {
-                const path = apps[id]?.options?.scenePath;
-                if (typeof path !== "string") return false;
-                const current = path.replace(/\/+$/, "");
-                return (
-                    current === target ||
-                    current.startsWith(`${target}/`) ||
-                    target.startsWith(`${current}/`)
-                );
-            });
-            if (claimed) continue;
-            try {
-                removeScenes(room, scenePath);
-            } catch (error) {
-                this.Logger?.warn(`[WindowManager] close scene removal failed, appId: ${appId}: ${error}`);
-                if (!this.destroyed && this.room === room && !this.attributes.apps?.[appId] && !pending.has(appId))
-                    pending.set(appId, removal);
-            }
+            return;
+        }
+        // Another App may have claimed the directory during close callbacks or while read-only.
+        const target = scenePath.replace(/\/+$/, "");
+        const claimed = Object.keys(apps).some(id => {
+            const path = apps[id]?.options?.scenePath;
+            if (typeof path !== "string") return false;
+            const current = path.replace(/\/+$/, "");
+            return (
+                current === target ||
+                current.startsWith(`${target}/`) ||
+                target.startsWith(`${current}/`)
+            );
+        });
+        if (claimed) {
+            pending.delete(appId);
+            return;
+        }
+        removal.inProgress = true;
+        try {
+            removeScenes(room, scenePath);
+            if (pending.get(appId) === removal) pending.delete(appId);
+            return true;
+        } catch (error) {
+            this.Logger?.warn(
+                `[WindowManager] close scene removal failed, appId: ${appId}: ${error}`
+            );
+            return false;
+        } finally {
+            removal.inProgress = false;
         }
     }
 

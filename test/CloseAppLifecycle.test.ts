@@ -374,6 +374,135 @@ it("can retry a stale focus repair if the SDK write throws", async () => {
     expect(manager.attributes.focus).toBe("app-2");
 });
 
+it.each(["first attempt", "first attempt and throw", "prompt retry"])(
+    "preserves the App restored inside scene removal and allows a fresh close; restored during %s",
+    async restoration => {
+        const { manager, proxy } = fixture(true, false, false);
+        const descriptor = manager.attributes.apps[proxy.id];
+        vi.mocked(isRoom).mockReturnValue(true);
+        manager.displayer.scenePathType = vi.fn(() => ScenePathType.Dir);
+        const removeScenes = vi.fn();
+        if (restoration === "prompt retry") {
+            removeScenes.mockImplementationOnce(() => {
+                throw new Error("scene removal failed before restoration");
+            });
+        }
+        removeScenes.mockImplementationOnce(() => {
+            manager.attributes.apps[proxy.id] = descriptor;
+            if (restoration === "first attempt and throw") {
+                throw new Error("scene removal failed after restoration");
+            }
+        });
+        manager.displayer.removeScenes = removeScenes;
+        const onStorageDelete = vi.fn();
+        const off = callbacks.on("onAppStorageDelete", onStorageDelete);
+        try {
+            await manager.closeApp(proxy.id);
+            manager.restoreCloseScenes();
+            const attempts = restoration === "prompt retry" ? 2 : 1;
+            expect(removeScenes).toHaveBeenCalledTimes(attempts);
+            expect(manager.attributes.apps[proxy.id]).toBe(descriptor);
+            expect(manager.appProxies.get(proxy.id)).toBe(proxy);
+            expect(proxy.isDestroyed).toBe(false);
+            expect(proxy.boxManager.closeBox).not.toHaveBeenCalled();
+            expect(proxy.viewManager.destroyView).not.toHaveBeenCalled();
+
+            await manager.closeApp(proxy.id);
+            expect(removeScenes).toHaveBeenCalledTimes(attempts + 1);
+            expect(onStorageDelete).toHaveBeenCalledTimes(2);
+            expect(manager.attributes.apps[proxy.id]).toBeUndefined();
+            expect(proxy.viewManager.destroyView).toHaveBeenCalledOnce();
+        } finally {
+            off();
+        }
+    }
+);
+
+it("retries a writable scene failure once without repeating the committed close or its focus handoff", async () => {
+    const { manager, proxy } = fixture(true, false, false);
+    manager.attributes.apps["app-2"] = { kind: "Successor" };
+    vi.mocked(isRoom).mockReturnValue(true);
+    manager.displayer.scenePathType = vi.fn(() => ScenePathType.Dir);
+    let callsDuringRemoval = 0;
+    const removeScenes = vi.fn().mockImplementationOnce(() => {
+        // A synchronous writable signal during a scene attempt must not retry it reentrantly.
+        manager.restoreCloseScenes();
+        callsDuringRemoval = removeScenes.mock.calls.length;
+        throw new Error("transient scene removal failure");
+    });
+    manager.displayer.removeScenes = removeScenes;
+    const onStorageDelete = vi.fn();
+    const off = callbacks.on("onAppStorageDelete", onStorageDelete);
+    try {
+        await manager.closeApp(proxy.id);
+        manager.restoreCloseScenes();
+        expect(callsDuringRemoval).toBe(1);
+        expect(removeScenes.mock.calls).toEqual([["/deck", undefined], ["/deck", undefined]]);
+        expect(onStorageDelete).toHaveBeenCalledOnce();
+        expect(proxy.viewManager.destroyView).toHaveBeenCalledOnce();
+        expect(manager.attributes.apps[proxy.id]).toBeUndefined();
+        expect(manager.windowManger.focusApp).toHaveBeenCalledOnce();
+        expect(manager.windowManger.focusApp).toHaveBeenCalledWith("app-2");
+    } finally {
+        off();
+    }
+});
+
+it("does not remove the scene a second time if the SDK threw after already removing it", async () => {
+    const { manager } = fixture(true, false, false);
+    vi.mocked(isRoom).mockReturnValue(true);
+    const scenePathType = vi.fn((): ScenePathType => ScenePathType.Dir);
+    manager.displayer.scenePathType = scenePathType;
+    manager.displayer.removeScenes = vi.fn(() => {
+        scenePathType.mockReturnValue(ScenePathType.None);
+        throw new Error("scene observer failed after removal");
+    });
+
+    await manager.closeApp("app-1");
+    manager.restoreCloseScenes();
+
+    expect(scenePathType).toHaveBeenCalledTimes(2);
+    expect(manager.displayer.removeScenes).toHaveBeenCalledOnce();
+    expect(manager.appProxies.has("app-1")).toBe(false);
+});
+
+it.each(["unclaimed", "restored", "reused", "different room"])(
+    "retains a repeated scene failure for writable recovery only in the original unclaimed directory; %s",
+    async ownership => {
+        const { manager, proxy } = fixture(true, false, false);
+        vi.mocked(isRoom).mockReturnValue(true);
+        const room = manager.displayer;
+        room.scenePathType = vi.fn(() => ScenePathType.Dir);
+        const rejectRemoval = () => {
+            throw new Error("scene removal failed");
+        };
+        room.removeScenes = vi.fn()
+            .mockImplementationOnce(rejectRemoval)
+            .mockImplementationOnce(rejectRemoval);
+        await manager.closeApp(proxy.id);
+        expect(room.removeScenes).toHaveBeenCalledTimes(2);
+
+        manager.windowManger.canOperate = false;
+        manager.restoreCloseScenes();
+        if (ownership === "restored") manager.attributes.apps[proxy.id] = { kind: "RestoredApp" };
+        if (ownership === "reused") {
+            manager.attributes.apps.replacement = {
+                kind: "Replacement",
+                options: { scenePath: "/deck/page1" },
+            };
+        }
+        if (ownership === "different room") manager.displayer = { ...room, removeScenes: vi.fn() };
+        manager.windowManger.canOperate = true;
+        manager.restoreCloseScenes();
+        manager.restoreCloseScenes();
+
+        expect(room.removeScenes).toHaveBeenCalledTimes(ownership === "unclaimed" ? 3 : 2);
+        if (ownership === "different room") {
+            expect(manager.displayer.removeScenes).not.toHaveBeenCalled();
+        }
+    }
+);
+
 it.each(["unclaimed", "restored", "reused"])(
     "retries a deferred scene removal on write recovery only if still unclaimed; scene=%s",
     async ownership => {
