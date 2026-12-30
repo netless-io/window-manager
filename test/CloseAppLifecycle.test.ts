@@ -130,6 +130,43 @@ it.each([false, true])("shared close publishes an intent after descriptor remova
 });
 
 it.each([false, true])(
+    "a local close owns teardown even if the descriptor observer runs during submission; restored=%s",
+    async restored => {
+        const { manager, proxy } = fixture(true);
+        const descriptor = manager.attributes.apps["app-1"];
+        const destroy = vi.spyOn(proxy, "destroy");
+        const update = manager.store.context.safeUpdateAttributes;
+        vi.spyOn(manager.store.context, "safeUpdateAttributes").mockImplementationOnce(
+            (keys, value) => {
+                update(keys, value);
+                void manager.onAppDelete(manager.attributes.apps);
+            }
+        );
+        const observed: Array<{ current: boolean | undefined; destroyCalls: number }> = [];
+        const off = callbacks.on("onAppStorageDelete", ({ isCurrent }) => {
+            observed.push({ current: isCurrent?.(), destroyCalls: destroy.mock.calls.length });
+            if (restored) manager.attributes.apps["app-1"] = descriptor;
+        });
+        try {
+            await manager.closeApp("app-1");
+            expect(observed).toEqual([{ current: true, destroyCalls: 0 }]);
+            if (restored) {
+                expect(manager.appProxies.get("app-1")).toBe(proxy);
+                expect(proxy.boxManager.closeBox).not.toHaveBeenCalled();
+                expect(destroy).not.toHaveBeenCalled();
+                expect(proxy.viewManager.destroyView).not.toHaveBeenCalled();
+            } else {
+                expect(destroy).toHaveBeenCalledOnce();
+                expect(destroy).toHaveBeenCalledWith(true, false, false);
+                expect(proxy.boxManager.closeBox).toHaveBeenCalledWith("app-1", false);
+            }
+        } finally {
+            off();
+        }
+    }
+);
+
+it.each([false, true])(
     "protects a descriptor restored around storage intent delivery; during delivery=%s",
     async duringDelivery => {
         const { manager, proxy } = fixture(true);
@@ -337,6 +374,39 @@ it("can retry a stale focus repair if the SDK write throws", async () => {
     expect(manager.attributes.focus).toBe("app-2");
 });
 
+it.each(["unclaimed", "restored", "reused"])(
+    "retries a deferred scene removal on write recovery only if still unclaimed; scene=%s",
+    async ownership => {
+        const { manager } = fixture(true, false, false);
+        vi.mocked(isRoom).mockReturnValue(true);
+        manager.displayer.scenePathType = vi.fn(() => ScenePathType.Dir);
+        manager.displayer.removeScenes = vi.fn();
+        const off = callbacks.on("onAppStorageDelete", () => {
+            manager.windowManger.canOperate = false;
+        });
+        try {
+            await manager.closeApp("app-1");
+            expect(manager.attributes.apps["app-1"]).toBeUndefined();
+            expect(manager.displayer.removeScenes).not.toHaveBeenCalled();
+            if (ownership === "restored")
+                manager.attributes.apps["app-1"] = { kind: "RestoredApp", options: { scenePath: "/other" } };
+            if (ownership === "reused")
+                manager.attributes.apps.replacement = { kind: "Replacement", options: { scenePath: "/deck/page1" } };
+            manager.windowManger.canOperate = true;
+            manager.restoreCloseScenes();
+            manager.restoreCloseScenes();
+            if (ownership === "unclaimed") {
+                expect(manager.displayer.removeScenes).toHaveBeenCalledOnce();
+                expect(manager.displayer.removeScenes).toHaveBeenCalledWith("/deck", undefined);
+            } else {
+                expect(manager.displayer.removeScenes).not.toHaveBeenCalled();
+            }
+        } finally {
+            off();
+        }
+    }
+);
+
 it("clears stale focus when the remaining Apps were closed elsewhere", async () => {
     const manager = await closeWhileLosingWriteAccess(false);
     delete manager.attributes.apps["app-2"];
@@ -383,6 +453,28 @@ it("destroying the Room cancels all deferred close focus recovery", async () => 
     manager.restoreCloseFocus();
     expect(manager.attributes.focus).toBe("app-1");
     expect(manager.pendingCloseFocus).toBeUndefined();
+});
+
+it("an old AppProxy cannot close a restored descriptor after it is destroyed", async () => {
+    const { manager, proxy } = fixture(true);
+    await manager.closeApp("app-1");
+    expect(proxy.isDestroyed).toBe(true);
+    const descriptor = { kind: "Replacement" };
+    const replacement = { destroy: vi.fn().mockResolvedValue(undefined) };
+    manager.attributes.apps["app-1"] = descriptor;
+    manager.appProxies.set("app-1", replacement);
+    const listener = vi.fn();
+    const off = callbacks.on("onAppStorageDelete", listener);
+    try {
+        await proxy.destroy(true, true, false);
+        await proxy.close();
+        expect(manager.attributes.apps["app-1"]).toBe(descriptor);
+        expect(manager.appProxies.get("app-1")).toBe(replacement);
+        expect(replacement.destroy).not.toHaveBeenCalled();
+        expect(listener).not.toHaveBeenCalled();
+    } finally {
+        off();
+    }
 });
 
 it("a restored lazy descriptor has a fresh close operation even without an AppProxy", async () => {

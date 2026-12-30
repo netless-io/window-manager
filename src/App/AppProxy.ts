@@ -1322,9 +1322,12 @@ export class AppProxy implements PageRemoveService {
         skipUpdate: boolean,
         error?: Error
     ): Promise<void> {
-        if (cleanAttrs) return this.manager.closeApp(this.id, true, !needCloseBox);
         if (this.destroyPromise) return this.destroyPromise;
         if (this.isDestroyed) return Promise.resolve();
+        if (cleanAttrs) {
+            if (this.appProxies.get(this.id) !== this) return Promise.resolve();
+            return this.manager.closeApp(this.id, true, !needCloseBox);
+        }
         let resolveDestroy!: () => void;
         let rejectDestroy!: (error: unknown) => void;
         // Publish completion before any cleanup can synchronously re-enter destroy.
@@ -1400,6 +1403,7 @@ export class AppProxy implements PageRemoveService {
     }
 
     public close(): Promise<void> {
+        if (this.isDestroyed || this.appProxies.get(this.id) !== this) return Promise.resolve();
         return this.manager.closeApp(this.id);
     }
 }

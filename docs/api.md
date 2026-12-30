@@ -200,6 +200,8 @@ await manager.closeApp(appId)
 
 Closing an existing App requires a writable room. The Promise rejects if the room does not accept the App descriptor removal. The close submits that removal before awaiting the local App's destroy hooks.
 
+If write access is lost after descriptor removal, scene cleanup resumes when the room becomes writable. Restoring the App or claiming its scene directory for another App cancels deferred cleanup.
+
 Closing the focused App hands focus to the remaining App with the highest zIndex. The Promise waits for that handoff while the room is writable. If write access is lost before handoff, the committed close can resolve and WindowManager repairs the stale focus when write access returns, provided a newer focus has not taken over. Closing the last App clears focus.
 
 Concurrent calls for the same close share its result. Closing a restored App descriptor starts a new operation even if the earlier close is still waiting for focus.

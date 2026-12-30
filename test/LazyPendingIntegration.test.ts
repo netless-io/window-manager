@@ -1122,6 +1122,39 @@ it("resumes a read-only close watchdog through lazy setup after recovering write
     expect(f.manager.boxManager.focusBox).toHaveBeenCalledWith({ appId: "B" });
 });
 
+it.each([true, false])(
+    "retains close focus recovery until the page is visible; hidden when write access returns=%s",
+    async hiddenAtRecovery => {
+        const f = await startCloseHandoffWithHeldSetup();
+        if (hiddenAtRecovery) {
+            f.setup.resolve();
+            await f.closing;
+        } else {
+            vi.advanceTimersByTime(30_001);
+            await f.closing;
+        }
+        const visibility = vi.spyOn(document, "visibilityState", "get")
+            .mockReturnValue(hiddenAtRecovery ? "hidden" : "visible");
+        f.setWritable(true);
+        await flush();
+        if (!hiddenAtRecovery) {
+            visibility.mockReturnValue("hidden");
+            f.manager.refreshLazyActivity();
+            f.setup.resolve();
+            await flush();
+        }
+        expect(f.attributes.focus).toBe("A");
+        expect(f.manager.pendingCloseFocus?.appId).toBe("A");
+        expect(f.manager.boxManager.focusBox).not.toHaveBeenCalledWith({ appId: "B" });
+        visibility.mockReturnValue("visible");
+        f.manager.refreshLazyActivity();
+        await flush();
+        expect(f.attributes.focus).toBe("B");
+        expect(f.manager.boxManager.focusBox).toHaveBeenCalledWith({ appId: "B" });
+        expect(f.manager.pendingCloseFocus).toBeUndefined();
+    }
+);
+
 it.each(["new focus", "restored App"])(
     "cancels a writable recovery still waiting for setup after a %s",
     async next => {
