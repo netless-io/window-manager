@@ -162,13 +162,15 @@ export class AttributesDelegate {
         }
     }
 
-    public cleanAppAttributes(id: string, preserveFocus = false) {
+    public cleanAppAttributes(id: string, preserveFocus = false): boolean {
         this.context.safeUpdateAttributes([Fields.Apps, id], undefined);
+        if (this.getAppAttributes(id)) return false;
         this.context.safeSetAttributes({ [id]: undefined });
         const focus = this.attributes[Fields.Focus];
         if (focus === id && !preserveFocus) {
             this.cleanFocus();
         }
+        return true;
     }
 
     public cleanFocus() {

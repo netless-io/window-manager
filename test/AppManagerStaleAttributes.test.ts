@@ -42,7 +42,7 @@ function fixture(destroyed = false) {
         appCreateQueue: { emitReady: vi.fn(), push: (task: () => Promise<unknown>) => tasks.push(task) },
         appProxies: new Map(),
         appStatus: new Map(),
-        pendingAppIds: new Set(),
+        pendingAppIds: new Map(),
         attributes: { apps, maximized: true, oldest: {}, focused: {} },
         store: { focus: "focused" },
         useBoxesStatus: false,

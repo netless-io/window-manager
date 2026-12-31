@@ -72,6 +72,20 @@ type LazyFocusIntent = {
     localOnly?: boolean;
     /** Only the initiating client publishes its committed Box layer. */
     publishZIndex?: boolean;
+    canCommitCloseHandoff?: () => boolean;
+};
+
+type SharedAppClose = {
+    descriptorRemoved: boolean;
+    descriptorRestored?: boolean;
+    proxy?: AppProxy;
+    completion: Promise<void>;
+};
+
+type AppSceneRemoval = {
+    room: Room;
+    scenePath: string;
+    inProgress?: boolean;
 };
 
 export class LazySetupWaitError extends Error {
@@ -173,11 +187,13 @@ export class AppManager {
     // same Promise so an app is never set up twice concurrently.
     private settingUpApps = new Map<string, Promise<void>>();
     private closingAppPromises = new Map<string, Promise<void>>();
-    private closingAppOperations = new Map<string, Promise<void>>();
+    private closingAppOperations = new Map<string, SharedAppClose>();
+    private pendingCloseFocus?: { appId: string; generation: number; recovery?: () => boolean };
+    private pendingAppSceneRemovals?: Map<string, AppSceneRemoval>;
     // Mark apps as soon as their creation task is queued. appStatus is set only
     // when the queue starts a task, which is too late to prevent duplicate tasks
     // during slow module loading.
-    private pendingAppIds = new Set<string>();
+    private pendingAppIds = new Map<string, symbol>();
     // Keep the shared focus on the previous ready App while a local lazy focus is preparing.
     private pendingLazyBlurredAppId?: string;
     // The App whose TeleBox focus is currently being committed. Delayed blur
@@ -351,6 +367,10 @@ export class AppManager {
         const pending = this.pendingFocusCommit;
         if (pending && !this.canRunLazyTarget(pending.appId)) {
             this.settlePendingFocusCommit(pending.appId, false);
+        }
+        if (this.pendingCloseFocus && this.restoreCloseFocus()) {
+            this.setupTaskQueue.resume();
+            return;
         }
         const desired = this.desiredLazyFocus;
         const focused = desired ? desired.focused : this.store.focus;
@@ -945,35 +965,30 @@ export class AppManager {
 
     public finishAppClose(
         closingId: string,
-        close: ReturnType<AppManager["captureAppClose"]>
+        close: ReturnType<AppManager["captureAppClose"]>,
+        canCommitCloseHandoff?: () => boolean
     ): Promise<void> {
-        if (!this.windowManger.canOperate || (!close.wasFocused && !close.wasPending))
+        if (
+            this.destroyed ||
+            this.attributes.apps?.[closingId] ||
+            (!close.wasFocused && !close.wasPending)
+        )
             return Promise.resolve();
         const current = this.store.focus;
         const currentIsValid = Boolean(
             current && this.attributes.apps?.[current] && !this.appProxies.get(current)?.isDestroyed
         );
         if (current !== closingId && currentIsValid) return Promise.resolve();
-        const successor = this.getCloseSuccessor(closingId);
-        if (!successor) {
-            if (
-                Object.keys(this.attributes.apps ?? {}).length === 0 &&
-                this.store.focus !== undefined
-            )
-                this.store.cleanFocus();
+        if (this.hasNewerCloseFocusIntent(closingId, close.generation)) return Promise.resolve();
+        if (!this.canOperate) {
+            this.deferCloseFocus(closingId, close.generation);
             return Promise.resolve();
         }
-        const newerIntent = this.desiredLazyFocus;
-        if (
-            this.lazySetupEnabled &&
-            this.lazyFocusGeneration > close.generation &&
-            newerIntent &&
-            (newerIntent.focused === undefined ||
-                (newerIntent.focused !== closingId &&
-                    this.attributes.apps?.[newerIntent.focused] &&
-                    !this.appProxies.get(newerIntent.focused)?.isDestroyed))
-        )
+        const successor = this.getCloseSuccessor(closingId);
+        if (!successor) {
+            if (current !== undefined) this.store.cleanFocus();
             return Promise.resolve();
+        }
         if (
             this.lazySetupEnabled &&
             this.isCommittedLazyFocus(successor) &&
@@ -981,9 +996,96 @@ export class AppManager {
         )
             return Promise.resolve();
         const focus = this.lazySetupEnabled
-            ? this.requestFocusAndWait(successor)
+            ? this.requestFocusAndWait(successor, canCommitCloseHandoff)
             : this.windowManger.focusApp(successor);
-        return focus.then(() => undefined);
+        return focus.then(committed => {
+            // A watchdog can settle while setup is still pending. Only a
+            // write interruption can defer the close to a writable callback.
+            if (
+                committed ||
+                !canCommitCloseHandoff?.() ||
+                this.canOperate ||
+                this.pendingCloseFocus?.appId === closingId
+            )
+                return;
+            const generation = this.desiredLazyFocus?.canCommitCloseHandoff === canCommitCloseHandoff
+                ? this.lazyFocusGeneration
+                : close.generation;
+            this.deferCloseFocus(closingId, generation);
+        });
+    }
+
+    private hasNewerCloseFocusIntent(closingId: string, generation: number): boolean {
+        const intent = this.desiredLazyFocus;
+        return Boolean(
+            this.lazySetupEnabled &&
+            this.lazyFocusGeneration > generation &&
+            intent &&
+            intent.canCommitCloseHandoff?.() !== false &&
+            (intent.focused === undefined ||
+                (intent.focused !== closingId &&
+                    this.attributes.apps?.[intent.focused] &&
+                    !this.appProxies.get(intent.focused)?.isDestroyed))
+        );
+    }
+
+    private deferCloseFocus(appId: string, generation: number): void {
+        if (
+            !this.destroyed &&
+            this.store.focus === appId &&
+            !this.attributes.apps?.[appId] &&
+            !this.hasNewerCloseFocusIntent(appId, generation)
+        ) {
+            this.pendingCloseFocus = { appId, generation };
+        }
+    }
+
+    private restoreCloseFocus(): boolean {
+        const pending = this.pendingCloseFocus;
+        if (!pending || pending.recovery || this.destroyed || !this.canOperate) return false;
+        const { appId, generation } = pending;
+        const ownsStaleFocus = () =>
+            !this.destroyed &&
+            this.pendingCloseFocus === pending &&
+            this.store.focus === appId &&
+            !this.attributes.apps?.[appId];
+        if (!ownsStaleFocus() || this.hasNewerCloseFocusIntent(appId, generation)) {
+            this.pendingCloseFocus = undefined;
+            return false;
+        }
+        const successor = this.getCloseSuccessor(appId);
+        if (successor && this.lazySetupEnabled) {
+            if (!this.canRunLazyTarget(successor)) return false;
+            // The close Promise has settled. Its recovery still has to
+            // pass the ordinary lazy setup and focus commit path.
+            const canCommit = (): boolean => pending.recovery === canCommit && ownsStaleFocus();
+            pending.recovery = canCommit;
+            const finish = (committed: boolean) => {
+                if (this.pendingCloseFocus !== pending || pending.recovery !== canCommit) return;
+                pending.recovery = undefined;
+                if (
+                    committed ||
+                    !ownsStaleFocus() ||
+                    this.hasNewerCloseFocusIntent(appId, generation)
+                ) {
+                    this.pendingCloseFocus = undefined;
+                }
+            };
+            void this.requestFocusAndWait(successor, canCommit).then(finish, error => {
+                this.Logger?.warn(`[WindowManager] close focus recovery failed, appId: ${appId}: ${error}`);
+                finish(false);
+            });
+            return true;
+        }
+        this.pendingCloseFocus = undefined;
+        try {
+            if (successor) this.store.setAppFocus(successor, true);
+            else this.store.cleanFocus();
+        } catch (error) {
+            this.Logger?.warn(`[WindowManager] close focus recovery failed, appId: ${appId}: ${error}`);
+        }
+        if (!this.destroyed && this.store.focus === appId) this.pendingCloseFocus ??= pending;
+        return true;
     }
 
     /** Drop the minimized cache, retaining initialized Slide runtimes. */
@@ -1190,7 +1292,7 @@ export class AppManager {
 
         for (const [id, appProxy] of this.appProxies.entries()) {
             if (appProxy.view) {
-                await this.closeApp(id, needClose);
+                await this.closeApp(id, needClose && this.canOperate);
             }
         }
         // 删除了根目录的 scenes 之后 mainview 需要重新绑定, 否则主白板会不能渲染
@@ -1650,8 +1752,22 @@ export class AppManager {
     }
 
     private onBoxClose = (payload: BoxClosePayload) => {
-        if (!this.closingAppPromises?.has(payload.appId))
-            void this.closeApp(payload.appId, true, true);
+        const { appId } = payload;
+        if (!this.closingAppPromises?.has(appId)) {
+            const proxy = this.appProxies.get(appId);
+            void this.closeApp(appId, true, true).catch(async error => {
+                this.Logger?.error(`[WindowManager] close App failed, appId: ${appId}: ${error}`);
+                if (
+                    this.destroyed ||
+                    !this.attributes.apps?.[appId] ||
+                    this.appProxies.get(appId) !== proxy
+                )
+                    return;
+                // Older TeleBox versions report the close after removing the Box.
+                await proxy?.destroy(false, false, true);
+                if (!this.destroyed) this.refresh();
+            });
+        }
         callbacks.emit("onBoxClose", payload);
     };
 
@@ -1715,6 +1831,13 @@ export class AppManager {
             return safeListenPropsUpdated(
                 () => this.attributes.apps,
                 events => {
+                    for (const { key, kind, value } of events) {
+                        if (kind === UpdateEventKind.Removed || value == null) continue;
+                        const operation = this.closingAppOperations.get(key);
+                        if (operation?.descriptorRemoved) operation.descriptorRestored = true;
+                        if (this.pendingCloseFocus?.appId === key) this.pendingCloseFocus = undefined;
+                        this.pendingAppSceneRemovals?.delete(key);
+                    }
                     // Undefined descriptors can arrive as Updated as well as
                     // Removed; both mean the corresponding app no longer exists.
                     if (events.some(e => e.kind === UpdateEventKind.Removed || e.value == null)) {
@@ -1742,6 +1865,9 @@ export class AppManager {
 
     private handleFocusChange(focused: string | undefined): void {
         if (this.destroyed) return;
+        if (this.pendingCloseFocus && this.pendingCloseFocus.appId !== focused) {
+            this.pendingCloseFocus = undefined;
+        }
         const localFeedback = this.localFocusFeedback === focused && focused !== undefined;
         this.localFocusFeedback = undefined;
         if (this.failedSetupFocusAppId && this.failedSetupFocusAppId !== focused)
@@ -1912,6 +2038,7 @@ export class AppManager {
             this.lazySetupEnabled &&
             generation === this.lazyFocusGeneration &&
             activity === this.activityRevision &&
+            (intent.canCommitCloseHandoff?.() ?? true) &&
             this.canRunLazyIntent(intent);
         let failed = false;
         let failedFocusCommitted = false;
@@ -1920,7 +2047,14 @@ export class AppManager {
                 await this.appProxies.get(previous)?.emitAppFocusEvent?.(false);
             }
             if (!valid()) {
-                if (focused && focused !== this.store.focus) this.cancelQueuedSetup(focused);
+                if (
+                    focused &&
+                    focused !== this.store.focus &&
+                    (!intent.canCommitCloseHandoff ||
+                        this.desiredLazyFocus?.focused !== focused ||
+                        this.desiredLazyFocus.generation === generation)
+                )
+                    this.cancelQueuedSetup(focused);
                 return;
             }
             if (focused === undefined) {
@@ -1969,7 +2103,13 @@ export class AppManager {
                 }
                 if (!valid() || !targetAlive()) return;
                 if (this.store.focus !== focused) {
-                    if (!this.windowManger.canOperate || !targetAlive()) return;
+                    if (!this.windowManger.canOperate) {
+                        if (intent.canCommitCloseHandoff) {
+                            if (previous) this.deferCloseFocus(previous, generation);
+                            this.settlePendingFocusCommit(focused, false, generation);
+                        }
+                        return;
+                    }
                     this.localFocusFeedback = focused;
                     try {
                         this.windowManger.safeSetAttributes({ focus: focused });
@@ -1995,6 +2135,16 @@ export class AppManager {
             failed = true;
             this.Logger?.error(`[WindowManager] lazy focus failed for ${focused}: ${error}`);
         } finally {
+            if (
+                focused &&
+                this.desiredLazyFocus?.generation === generation &&
+                intent.canCommitCloseHandoff?.() === false
+            ) {
+                this.desiredLazyFocus = undefined;
+                this.pendingLazyFocusAppId = undefined;
+                this.pendingLazyBlurredAppId = undefined;
+                this.settlePendingFocusCommit(focused, false, generation);
+            }
             if (valid()) {
                 this.pendingLazyFocusAppId = undefined;
                 this.pendingLazyBlurredAppId = undefined;
@@ -2264,7 +2414,7 @@ export class AppManager {
         await Promise.all(appIds.map(appId => this.enqueueAppSetup(appId).catch(() => undefined)));
     }
 
-    public requestFocus(appId: string): void {
+    public requestFocus(appId: string, canCommitCloseHandoff?: () => boolean): void {
         if (this.lazySetupEnabled) {
             if (
                 this.activeLazyAppId === appId &&
@@ -2273,13 +2423,19 @@ export class AppManager {
             )
                 return;
             if (this.failedSetupFocusAppId === appId) this.failedSetupFocusAppId = undefined;
-            if (this.desiredLazyFocus?.focused === appId && this.pendingLazyFocusAppId === appId)
+            if (
+                this.desiredLazyFocus?.focused === appId &&
+                this.pendingLazyFocusAppId === appId &&
+                (!this.desiredLazyFocus.canCommitCloseHandoff ||
+                    this.desiredLazyFocus.canCommitCloseHandoff === canCommitCloseHandoff)
+            )
                 return;
             this.scheduleLazyIntent({
                 previous: this.store.focus,
                 focused: appId,
                 generation: ++this.lazyFocusGeneration,
                 commitAfterSetup: true,
+                canCommitCloseHandoff,
             });
             return;
         }
@@ -2301,7 +2457,7 @@ export class AppManager {
     }
 
     /** Resolves true when room focus and the local Box/zIndex commit, regardless of setup outcome. */
-    public requestFocusAndWait(appId: string): Promise<boolean> {
+    public requestFocusAndWait(appId: string, canCommitCloseHandoff?: () => boolean): Promise<boolean> {
         if (
             this.lazySetupEnabled &&
             this.activeLazyAppId === appId &&
@@ -2335,7 +2491,8 @@ export class AppManager {
                 generation: undefined as number | undefined,
             };
             this.pendingFocusCommit = request;
-            this.requestFocus(appId);
+            if (canCommitCloseHandoff) this.requestFocus(appId, canCommitCloseHandoff);
+            else this.requestFocus(appId);
             if (this.pendingFocusCommit === request) request.generation = this.lazyFocusGeneration;
             if (!this.canRunLazyTarget(appId)) this.settlePendingFocusCommit(appId, false);
         });
@@ -2421,13 +2578,13 @@ export class AppManager {
                 ? [focusedAppId, ...orderedAppIds.filter(id => id !== focusedAppId)]
                 : orderedAppIds;
             this.notifyAppsChange(orderedAppIds);
-            const pendingAppIds = this.pendingAppIds || new Set<string>();
+            const pendingAppIds = this.pendingAppIds || new Map<string, symbol>();
             for (const id of creationOrder) {
                 if (!this.appProxies.has(id) && !this.appStatus.has(id) && !pendingAppIds.has(id)) {
-                    const app = apps[id];
-                    if (!app) continue;
+                    if (!apps[id]) continue;
+                    const creation = Symbol();
                     try {
-                        pendingAppIds.add(id);
+                        pendingAppIds.set(id, creation);
                         const appAttributes = this.attributes[id];
                         if (!appAttributes) {
                             this.Logger &&
@@ -2440,13 +2597,10 @@ export class AppManager {
                         this.appCreateQueue.push<AppProxy>(async () => {
                             // closeApp can cancel a descriptor before its Proxy exists.
                             // Remote deletion also invalidates queued creation.
-                            if (
-                                !pendingAppIds.delete(id) ||
-                                this.destroyed ||
-                                !this.attributes.apps?.[id]
-                            ) {
-                                return;
-                            }
+                            if (pendingAppIds.get(id) !== creation) return;
+                            pendingAppIds.delete(id);
+                            const app = this.attributes.apps?.[id];
+                            if (this.destroyed || !app) return;
                             this.appStatus.set(id, AppStatus.StartCreate);
                             const appProxy = await this.baseInsertApp(
                                 {
@@ -2475,7 +2629,7 @@ export class AppManager {
                         });
                         this.focusByAttributes(apps);
                     } catch (error) {
-                        pendingAppIds.delete(id);
+                        if (pendingAppIds.get(id) === creation) pendingAppIds.delete(id);
                         console.warn(`[WindowManager]: Insert App Error`, error);
                     }
                 }
@@ -2645,10 +2799,13 @@ export class AppManager {
 
     private async onAppDelete(apps: any) {
         if (this.destroyed) return;
-        const ids = Object.keys(apps || {}).filter(id => apps[id]);
-        for (const [id, appProxy] of this.appProxies.entries()) {
+        for (const [id, appProxy] of Array.from(this.appProxies)) {
             if (this.destroyed) return;
-            if (!ids.includes(id)) {
+            if (!apps?.[id] && this.appProxies.get(id) === appProxy) {
+                const close = this.closingAppOperations?.get(id);
+                // The SDK also observes our own descriptor write. The
+                // local close owns teardown until its storage intent settles.
+                if (close?.proxy === appProxy && !close.descriptorRestored) continue;
                 await appProxy.destroy(true, false, true);
             }
         }
@@ -2799,44 +2956,171 @@ export class AppManager {
     }
 
     public closeApp(appId: string, needClose = true, boxAlreadyRemoved = false): Promise<void> {
+        if (!needClose) return this.releaseApp(appId, boxAlreadyRemoved);
         const operations = (this.closingAppOperations ??= new Map());
         const existing = operations.get(appId);
-        if (existing) return existing;
-        const closing = this.finishCloseApp(appId, needClose, boxAlreadyRemoved);
-        operations.set(appId, closing);
-        void closing.then(
-            () => {
-                if (operations.get(appId) === closing) operations.delete(appId);
-            },
-            () => {
-                if (operations.get(appId) === closing) operations.delete(appId);
-            }
-        );
-        return closing;
+        if (
+            existing &&
+            !existing.descriptorRestored &&
+            (!existing.descriptorRemoved || !this.attributes.apps?.[appId])
+        )
+            return existing.completion;
+        const operation: SharedAppClose = {
+            descriptorRemoved: false,
+            completion: Promise.resolve().then(() =>
+                this.finishCloseApp(appId, boxAlreadyRemoved, operation)
+            ),
+        };
+        operations.set(appId, operation);
+        const clear = () => {
+            if (operations.get(appId) === operation) operations.delete(appId);
+        };
+        void operation.completion.then(clear, clear);
+        return operation.completion;
     }
 
-    private async finishCloseApp(appId: string, needClose: boolean, boxAlreadyRemoved: boolean) {
-        this.pendingAppIds.delete(appId);
-        const appProxy = this.appProxies.get(appId);
-        const close =
-            needClose && this.attributes.apps?.[appId] ? this.captureAppClose(appId) : undefined;
-        if (appProxy) {
-            await appProxy.destroy(!boxAlreadyRemoved, needClose, boxAlreadyRemoved);
-        } else {
-            // Lazy descriptors already exist in room attributes even if their
-            // creation task has not run. Closing them must still synchronize.
-            const app = this.attributes.apps?.[appId];
-            if (needClose && app) {
-                this.notifyAppDestroyed(appId);
-                const successor = close?.wasFocused ? this.getCloseSuccessor(appId) : undefined;
-                this.store.cleanAppAttributes(appId, Boolean(successor));
-                if (app.options?.scenePath) {
-                    removeScenes(this.room, app.options.scenePath);
-                }
+    private async notifyAppStorageDelete(appId: string, isCurrent: () => boolean): Promise<void> {
+        // Let the descriptor observation settle before enqueueing delivery.
+        // Emittery also yields before invoking listeners, which check the same guard.
+        await Promise.resolve();
+        if (!isCurrent()) return;
+        void callbacks.emit("onAppStorageDelete", { appId, isCurrent }).catch(error => {
+            this.Logger?.error(
+                `[WindowManager] App storage delete listener failed, appId: ${appId}: ${error}`
+            );
+        });
+        // Let listeners submit their writes before local View teardown,
+        // without waiting for any asynchronous subscriber work.
+        await Promise.resolve();
+    }
+
+    private async finishCloseApp(
+        appId: string,
+        boxAlreadyRemoved: boolean,
+        operation: SharedAppClose
+    ) {
+        const app = this.attributes.apps?.[appId];
+        if (!app) return this.releaseApp(appId, boxAlreadyRemoved);
+        if (this.destroyed || !this.canOperate) {
+            throw new Error(`[WindowManager] Cannot close App without room write access: ${appId}`);
+        }
+        const close = this.captureAppClose(appId);
+        const proxy = this.appProxies.get(appId);
+        const room = this.room;
+        const scenePath = proxy?.scenePath ?? app.options?.scenePath;
+        const successor = close.wasFocused ? this.getCloseSuccessor(appId) : undefined;
+        this.pendingAppSceneRemovals?.delete(appId);
+        operation.proxy = proxy;
+        // Verify the synchronous SDK attribute write before destroying the
+        // runtime. A later loss of write access during a destroy hook cannot
+        // turn a local disposal into a successful shared close.
+        try {
+            if (!this.store.cleanAppAttributes(appId, Boolean(successor))) {
+                throw new Error(`[WindowManager] App close was not submitted: ${appId}`);
             }
+        } catch (error) {
+            operation.proxy = undefined;
+            throw error;
+        }
+        operation.descriptorRemoved = true;
+        if (this.pendingCloseFocus?.appId === appId) this.pendingCloseFocus = undefined;
+        this.pendingAppIds.delete(appId);
+        if (!proxy) {
+            this.notifyAppDestroyed(appId);
             this.appStatus.delete(appId);
         }
-        if (close) await this.finishAppClose(appId, close);
+        const stillClosed = () => {
+            if (this.destroyed || this.closingAppOperations.get(appId) !== operation) return false;
+            if (this.attributes.apps?.[appId]) operation.descriptorRestored = true;
+            return !operation.descriptorRestored;
+        };
+        await this.notifyAppStorageDelete(appId, stillClosed);
+        if (!stillClosed()) return;
+        if (scenePath && room) {
+            const pending = (this.pendingAppSceneRemovals ??= new Map());
+            const removal = { room, scenePath };
+            pending.set(appId, removal);
+            if (this.tryCloseSceneRemoval(appId, removal) === false && stillClosed()) {
+                // One prompt retry while the close still owns the local runtime.
+                // Further attempts use writable or reconnect notifications.
+                await Promise.resolve();
+                if (stillClosed()) this.tryCloseSceneRemoval(appId, removal);
+            }
+            // The SDK can synchronously restore the descriptor while removing scenes.
+            if (!stillClosed()) {
+                if (pending.get(appId) === removal) pending.delete(appId);
+                return;
+            }
+        }
+        if (proxy && this.appProxies.get(appId) === proxy) {
+            await proxy.destroy(!boxAlreadyRemoved, false, boxAlreadyRemoved);
+        }
+        if (stillClosed()) await this.finishAppClose(appId, close, stillClosed);
+    }
+
+    private restoreCloseScenes(): void {
+        const pending = this.pendingAppSceneRemovals;
+        if (!pending?.size || this.destroyed || !this.canOperate) return;
+        for (const [appId, removal] of Array.from(pending)) {
+            this.tryCloseSceneRemoval(appId, removal);
+        }
+    }
+
+    private tryCloseSceneRemoval(appId: string, removal: AppSceneRemoval): boolean | undefined {
+        const pending = this.pendingAppSceneRemovals;
+        if (
+            this.destroyed ||
+            !this.canOperate ||
+            pending?.get(appId) !== removal ||
+            removal.inProgress
+        )
+            return;
+        const apps = this.attributes.apps;
+        if (!apps) return;
+        const { room, scenePath } = removal;
+        if (this.room !== room || apps[appId]) {
+            pending.delete(appId);
+            return;
+        }
+        // Another App may have claimed the directory during close callbacks or while read-only.
+        const target = scenePath.replace(/\/+$/, "");
+        const claimed = Object.keys(apps).some(id => {
+            const path = apps[id]?.options?.scenePath;
+            if (typeof path !== "string") return false;
+            const current = path.replace(/\/+$/, "");
+            return (
+                current === target ||
+                current.startsWith(`${target}/`) ||
+                target.startsWith(`${current}/`)
+            );
+        });
+        if (claimed) {
+            pending.delete(appId);
+            return;
+        }
+        removal.inProgress = true;
+        try {
+            removeScenes(room, scenePath);
+            if (pending.get(appId) === removal) pending.delete(appId);
+            return true;
+        } catch (error) {
+            this.Logger?.warn(
+                `[WindowManager] close scene removal failed, appId: ${appId}: ${error}`
+            );
+            return false;
+        } finally {
+            removal.inProgress = false;
+        }
+    }
+
+    private async releaseApp(appId: string, boxAlreadyRemoved: boolean) {
+        this.pendingAppIds.delete(appId);
+        const appProxy = this.appProxies.get(appId);
+        if (appProxy) {
+            await appProxy.destroy(!boxAlreadyRemoved, false, boxAlreadyRemoved);
+        } else {
+            this.appStatus.delete(appId);
+        }
     }
 
     private async baseInsertApp(
@@ -2899,6 +3183,10 @@ export class AppManager {
             appProxy.emitAppIsWritableChange();
         });
         internalEmitter.emit("writableChange", isWritable);
+        if (isWritable) {
+            this.restoreCloseScenes();
+            this.restoreCloseFocus();
+        }
     };
 
     public safeSetAttributes(attributes: any) {
@@ -3106,6 +3394,8 @@ export class AppManager {
             // only when every app actually finished app.setup().
             await this.setupAllApps();
         }
+        if (this.pendingAppSceneRemovals?.size) this.restoreCloseScenes();
+        if (this.pendingCloseFocus) this.restoreCloseFocus();
     }
 
     public notifyContainerRectUpdate(rect: TeleBoxRect) {
@@ -3127,6 +3417,8 @@ export class AppManager {
 
     public destroy() {
         this.destroyed = true;
+        this.pendingCloseFocus = undefined;
+        this.pendingAppSceneRemovals?.clear();
         this.attributesUpdateCallback.cancel();
         if (this.pendingAddSetupWaiter) {
             const waiter = this.pendingAddSetupWaiter;

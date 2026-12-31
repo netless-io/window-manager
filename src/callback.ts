@@ -43,6 +43,8 @@ export type PublicEvent = {
     onBoxFocus: BoxFocusPayload;
     onBoxBlurred: BoxBlurredPayload;
     onBoxClose: BoxClosePayload;
+    /** Check isCurrent immediately before deleting storage for the removed descriptor. */
+    onAppStorageDelete: { appId: string; isCurrent?: () => boolean };
     onBoxStateChange: BoxStateChangePayload;
     onMainViewMounted: View;
     onMainViewRebind: View;

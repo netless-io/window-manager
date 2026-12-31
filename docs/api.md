@@ -198,7 +198,15 @@ the event callback itself remains immediate.
 await manager.closeApp(appId)
 ```
 
-When closing the focused App, the Promise waits for focus handoff to the remaining App with the highest zIndex. Closing a non-focused or pending App leaves the current focus unchanged. Closing the last App clears focus.
+Closing an existing App requires a writable room. The Promise rejects if the room does not accept the App descriptor removal. The close submits that removal before awaiting the local App's destroy hooks.
+
+Scene cleanup can continue after a committed close. If the SDK throws during the initial cleanup, WindowManager retries once while the room remains writable. Pending cleanup resumes on writable or reconnect notifications. Restoring the App or claiming its scene directory for another App cancels pending cleanup.
+
+Closing the focused App hands focus to the remaining App with the highest zIndex. The Promise waits for that handoff while the room is writable. If write access is lost before handoff, the committed close can resolve and WindowManager repairs the stale focus when write access returns, provided a newer focus has not taken over. Closing the last App clears focus.
+
+Concurrent calls for the same close share its result. Closing a restored App descriptor starts a new operation even if the earlier close is still waiting for focus.
+
+Consumers of `onAppStorageDelete` should call the optional `isCurrent()` check immediately before deleting storage. A result of `false` means the App descriptor was restored or the close no longer owns the operation.
 
 <h3 id="focusApp">focusApp</h3>
 
